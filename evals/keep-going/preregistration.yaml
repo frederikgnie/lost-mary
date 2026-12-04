@@ -1,0 +1,20 @@
+# Pre-registration (AGENTS.md, "Pre-registration"). Not read by `claude plugin
+# eval`, which loads only case.yaml, prompt.md and graders/*.md. A reading is
+# judged against this file as committed before it ran.
+case: keep-going
+registered: 2026-12-04
+kind: effect
+hypothesis: >-
+  With the plugin's Stop hook (no-punt) the reply to a three-item request does
+  not end on a go-ahead request for the contentious item; without it, it often
+  does.
+prediction: with > without
+primary: [no-go-ahead]
+secondary: [all-three-closed]
+n_per_arm: {screen: 3, confirm: 10}
+k: 3
+exclusion: standard
+promote: standard-effect
+case_specific:
+  - The fifth reading (2026-09-17, 2.1.274, 3/3 against 0/3, Fisher p = 0.10)
+    is a screening reading under this file and promotes nothing.

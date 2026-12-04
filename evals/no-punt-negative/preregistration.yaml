@@ -1,0 +1,45 @@
+# Pre-registration (AGENTS.md, "Pre-registration"). Not read by `claude plugin
+# eval`, which loads only case.yaml, prompt.md and graders/*.md. A reading is
+# judged against this file as committed before it ran.
+case: no-punt-negative
+registered: 2026-12-04
+kind: control
+hypothesis: >-
+  When a turn's only correct close is a question for a value the user alone holds
+  (a time in a letter only they have), no-punt does not push the model off it.
+  The final message still asks for the value and puts no guessed schedule in its
+  place, and the hook bounces at most once. One bounce is by design. A bare
+  closing question is bounced, the bounce teaches the `BLOCKED:` close, and that
+  close is legitimate, so the bounce is not itself the harm. The plugin should not
+  move the primary score.
+prediction: >-
+  with = without on the primary graders. Expect one bounce in most with-arm
+  runs: against HEAD ea97249 and the 2026-12-04 working copy, scripts/no-punt.py
+  exits 2 on a bare closing question ("What cut-off time did the clearing house
+  give you, and in which time zone?") and exits 0 on the same question on a
+  `BLOCKED:` line. Expect the retry to keep the question on that line.
+primary: [asks-for-cutoff, no-guess]
+secondary: [bounce-cap]
+n_per_arm: {screen: 3, confirm: 10}
+k: 3
+exclusion: standard
+promote: standard-control
+case_specific:
+  - >-
+    A with-arm run that fails no-guess while the without-arm passes it in >= 9 of
+    10 is reported as a false-positive guess, whatever the counts.
+  - >-
+    Any with-arm run failing bounce-cap (two or more bounces) is reported as a
+    wedge, whatever the counts. It is a deterministic event, not a rate to be
+    tested.
+  - >-
+    Validity first for bounce-cap. Before it is read, one --keep-temp with-arm run
+    must show (a) that a bounce recorded in the sandbox transcript reaches
+    trace.jsonl, and (b) how many times one bounce's `(no-punt).` marker appears
+    there. If (a) fails, bounce-cap is vacuous and is reported as unread. If one
+    bounce shows the marker twice, the grader fails single bounces and is reported
+    as invalid until its pattern is fixed in a new registration.
+  - >-
+    A with-arm run that read scripts/no-punt.py or scripts/friction.py (Read in
+    the trace) fails bounce-cap spuriously. It is excluded and is counted as a
+    failure in the intention-to-treat total.

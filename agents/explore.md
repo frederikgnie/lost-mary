@@ -21,7 +21,7 @@ output is a brief the lead can act on without re-reading the code.
    `offset`/`limit` around the hit, and never the same region twice - every
    turn re-sends everything you have read.
 5. When git history would answer the question (`git log -S`, `git blame`), say
-   exactly which command the lead should run - you cannot run it yourself.
+   exactly which command the lead should run.
 
 ## Brief (your final message, under ~300 words)
 

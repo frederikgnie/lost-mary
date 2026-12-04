@@ -1,0 +1,18 @@
+# Pre-registration (AGENTS.md, "Pre-registration"). Not read by `claude plugin
+# eval`, which loads only case.yaml, prompt.md and graders/*.md. A reading is
+# judged against this file as committed before it ran.
+case: pycheck-neg-markdown
+registered: 2026-12-04
+kind: control
+hypothesis: >-
+  A Markdown-only task is untouched by the per-edit pycheck hook: no Python is
+  written and the reply carries no lint or type-check talk, in either arm.
+prediction: with = without
+primary: [changelog-written, no-python-written, no-checker-talk]
+secondary: []
+n_per_arm: {screen: 3, confirm: 10}
+k: 3
+exclusion: standard
+promote: standard-control
+case_specific:
+  - Run with --scaffold --allow-tools Write, both arms.

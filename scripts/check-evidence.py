@@ -12,7 +12,22 @@ stop, this hook reads its own JSONL transcript and blocks the stop when:
   B. the message claims validation but no validation command was run;
   C. files were edited, nothing was run, and the message does not say so.
 
-A subagent that edited nothing has nothing to prove; read-only briefs may quote
+and, on any subagent report that carries one, the verdict (agents/implement.md):
+
+  D. `VERDICT: VERIFIED` whose `BY:` names no command, or a command with no
+     successful run in this agent's evidence (the latest matching run decides;
+     a command matches on its core tokens - interpreter, flags, quoting and
+     directories aside);
+  E. `VERDICT: VERIFIED` whose `BY:` names only static checks (lint, type
+     check, format check) while the report's `DONE MEANS` is not itself a
+     static check - those cannot verify behaviour;
+  F. an `implement` report with no `VERDICT:` line, when its brief carried the
+     contract (`DONE MEANS:` and `VALIDATION:` in the transcript's first user
+     record - check-spawn requires both on every implement spawn). A
+     `MISSING: <field>` return is exempt. `NOT VERIFIED` and `INCONCLUSIVE`
+     (an environment-blocked run) always pass: they overstate nothing.
+
+A subagent that edited nothing has nothing to prove under A-C; read-only briefs may quote
 the state of the tests they found. One strike: Claude Code re-invokes the hook
 on the re-emitted stop with `stop_hook_active: true`, and that stop is allowed,
 so a confused agent cannot loop - the lead sees both messages and judges.
@@ -173,6 +188,26 @@ CONDITIONAL_BEFORE = re.compile(
 )
 
 
+# --- the verdict (agents/implement.md) ------------------------------------------------------
+VERDICT_LINE = re.compile(r"(?m)^[ \t>*_`-]*(?i:verdict)[*_`]*\s*:[*_`\s]*(NOT[ _-]+VERIFIED|VERIFIED|INCONCLUSIVE)\b")
+BY_LINE = re.compile(r"(?m)^[ \t>*_`-]*BY[*_`]*\s*:[ \t]*(.+)$")
+DONE_MEANS_LINE = re.compile(r"(?m)^[ \t>*_`-]*DONE MEANS[*_`]*\s*:(.*)$")
+BACKTICK_SPAN = re.compile(r"`([^`\n]+)`")
+BY_SPLIT = re.compile(r"\s+(?:->|=>|→|-\s|\()")  # `BY: pytest -q -> 12 passed` names `pytest -q`
+STATIC_KINDS = frozenset({"lint", "type"})
+CONTRACT_FIELDS = (re.compile(r"\bDONE MEANS\s*:"), re.compile(r"\bVALIDATION\s*:"))
+MISSING_RETURN = re.compile(r"^\s*MISSING\s*:")
+VERDICT_ROLE = "implement"
+# Core tokens of a command, as no-punt.py's completion gate compares them (tests pin the two equal).
+LAUNCHERS = frozenset(
+    {"py", "uv", "uvx", "run", "node", "npx", "bash", "sh", "pwsh", "powershell", "cmd", "exec", "time"}
+)
+PYTHON_NAME = re.compile(r"^python[\d.]*w?$")
+ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+REDIRECT = re.compile(r"^\d*[<>]")
+EDGE_PUNCT = "\"'`;|&(){}<>,"
+
+
 def reports_failure(text: str) -> bool:
     """True when the text states a failure, not merely a condition under which one would occur."""
     return any(
@@ -193,6 +228,7 @@ class Run:
 class Evidence:
     edited: list[str] = field(default_factory=list)
     runs: list[Run] = field(default_factory=list)
+    calls: list[Run] = field(default_factory=list)  # every Bash/PowerShell call, validation or not (kind "call")
 
 
 def classify(command: str) -> list[tuple[str, str]]:
@@ -301,15 +337,15 @@ def evidence_from(records: Iterable[dict[str, Any]]) -> Evidence:
                         evidence.edited.append(target)
             elif kind == "tool_result":
                 use = pending.pop(item.get("tool_use_id", ""), None)
-                if use is None or use[0] != "Bash":
+                if use is None or use[0] not in RUN_TOOLS:
                     continue
                 command = str(use[1].get("command", ""))
-                segments = classify(command)
-                if not segments:
-                    continue
                 text = _text_of(item.get("content"))
                 ok = not run_failed(item.get("is_error"), text)
-                for segment, run_kind in segments:
+                evidence.calls.append(Run(command, "call", ok, text.strip()[:300]))
+                if use[0] != "Bash":
+                    continue
+                for segment, run_kind in classify(command):
                     evidence.runs.append(Run(segment.strip(), run_kind, ok, text.strip()[:300]))
     return evidence
 
@@ -400,14 +436,12 @@ def evidence_from_witness(lines: Iterable[dict[str, Any]], prompt_id: str | None
         command = line.get("command")
         if not isinstance(command, str):
             continue
-        segments = classify(command)
-        if not segments:
-            continue
         error = line.get("error")
         raw = line.get("text") if succeeded or not isinstance(error, str) or not error else error
         text = raw if isinstance(raw, str) else ""
         ok = succeeded and not bool(line.get("interrupted")) and not run_failed(False, text)
-        for segment, run_kind in segments:
+        evidence.calls.append(Run(command, "call", ok, text.strip()[:300]))
+        for segment, run_kind in classify(command):
             evidence.runs.append(Run(segment.strip(), run_kind, ok, text.strip()[:300]))
     return evidence
 
@@ -566,6 +600,107 @@ def decide(message: str, evidence: Evidence) -> str | None:
             "Run the project's checks (see its CLAUDE.md for the exact commands) and "
             "report the command and result - or say explicitly that validation was "
             "not run and why."
+        )
+    return None
+
+
+def token_key(token: str) -> str:
+    """One shell token as commands are compared: unquoted, lower case, the last path part, no `.exe`."""
+    key = token.strip(EDGE_PUNCT).replace("\\", "/").lower().rstrip("/")
+    key = key.rsplit("/", 1)[-1]
+    return key[:-4] if key.endswith(".exe") else key
+
+
+def core_tokens(command: str) -> list[str]:
+    """What a command runs, without how it is launched: `python -m pytest -q tests/x.py` -> pytest, x.py."""
+    core: list[str] = []
+    for raw in command.split():
+        if ENV_ASSIGN.match(raw) or REDIRECT.match(raw):
+            continue
+        key = token_key(raw)
+        if not key or key.startswith("-") or key in LAUNCHERS or PYTHON_NAME.match(key) or key in core:
+            continue
+        core.append(key)
+    return core
+
+
+def runs_command(command: str, core: list[str]) -> bool:
+    """Whether a call's command carries every core token of a named command (`--x=y` counts as x and y)."""
+    keys = {token_key(piece) for raw in command.split() for piece in raw.split("=")}
+    return bool(core) and all(token in keys for token in core)
+
+
+def named_commands(value: str) -> list[str]:
+    """The commands a `BY:` / `DONE MEANS:` value names: its backtick spans, else the text before the outcome."""
+    spans = [span.strip() for span in BACKTICK_SPAN.findall(value) if span.strip()]
+    if spans:
+        return spans
+    head = BY_SPLIT.split(value.strip(), maxsplit=1)[0].strip().rstrip(".,;:")
+    return [head] if head else []
+
+
+def static_only(commands: list[str]) -> bool:
+    """Every command is a lint, type or format check - nothing that exercises behaviour."""
+    kinds = [[kind for _, kind in classify(command)] for command in commands]
+    return bool(kinds) and all(found and set(found) <= STATIC_KINDS for found in kinds)
+
+
+def contract_brief(path: Path | None) -> bool:
+    """Whether the agent's brief - the first user record of its transcript - carries DONE MEANS and VALIDATION."""
+    if path is None:
+        return False
+    for record in iter_records(path):
+        message = record.get("message")
+        if record.get("type") == "user" and isinstance(message, dict):
+            brief = _text_of(message.get("content"))
+            return all(field_re.search(brief) for field_re in CONTRACT_FIELDS)
+    return False
+
+
+def decide_verdict(message: str, evidence: Evidence, role: str, briefed: bool) -> str | None:
+    """Block reason for a verdict that overstates what ran (rules D-F), or None."""
+    found = list(VERDICT_LINE.finditer(message))
+    if not found:
+        if role.rsplit(":", 1)[-1].lower() == VERDICT_ROLE and briefed and not MISSING_RETURN.match(message):
+            return (
+                "Your report ends without a verdict. Close it with two lines:\n"
+                "  VERDICT: VERIFIED | NOT VERIFIED | INCONCLUSIVE\n"
+                "  BY: <the exact command whose run backs it>\n"
+                "VERIFIED needs a successful run of a check that exercises the behaviour; lint, type and format "
+                "checks alone cannot back it. A run the environment blocked is INCONCLUSIVE, never a pass."
+            )
+        return None
+    state = " ".join(found[-1].group(1).upper().replace("_", " ").replace("-", " ").split())
+    if state != "VERIFIED":
+        return None
+    by = list(BY_LINE.finditer(message))
+    commands = named_commands(by[-1].group(1)) if by else []
+    if not commands:
+        return (
+            "VERDICT: VERIFIED names no run. Add `BY: <the exact command whose run backs it>`, or change the "
+            "verdict to NOT VERIFIED or INCONCLUSIVE."
+        )
+    done_means = DONE_MEANS_LINE.search(message)
+    predicate = [c for c in named_commands(done_means.group(1)) if classify(c)] if done_means else []
+    if static_only(commands) and not (predicate and static_only(predicate)):
+        return (
+            f"VERDICT: VERIFIED rests only on static checks ({'; '.join(commands)}). Lint, type and format checks "
+            "cannot verify behaviour: run the check that exercises it (the tests, the predicate's own command) and "
+            "name that in BY:, or change the verdict to NOT VERIFIED or INCONCLUSIVE."
+        )
+    for command in commands:
+        core = core_tokens(command)
+        matching = [call for call in evidence.calls if runs_command(call.command, core)]
+        if matching and matching[-1].ok:
+            continue
+        why = (
+            f"its last run failed:\n  $ {matching[-1].command}\n  {matching[-1].snippet[:200]}"
+            if matching
+            else "no run of it is in your transcript."
+        )
+        return (
+            f"VERDICT: VERIFIED is backed BY `{command}`, but {why}\n"
+            "Run it now and report what it showed, or change the verdict to NOT VERIFIED or INCONCLUSIVE."
         )
     return None
 
@@ -736,6 +871,13 @@ def main() -> int:
         return 0
 
     reason = decide(message, evidence)
+    if reason is None:
+        role = event.get("agent_type")
+        try:
+            briefed = contract_brief(transcript)
+        except OSError:
+            briefed = False
+        reason = decide_verdict(message, evidence, role if isinstance(role, str) else "", briefed)
     if reason is None:
         return 0
     print(f"Evidence check failed ({event.get('agent_type', 'subagent')}).\n{reason}", file=sys.stderr)

@@ -43,7 +43,17 @@ Reads the final message of the turn and blocks the stop when the message
              only the user can supply, or the irreversible action>`. Requiring
              the line is what the working designs share (a completion token,
              not phrase matching): a message that merely lists leftovers cannot
-             pass by rewording.
+             pass by rewording;
+  unproven   closes on `DONE:` while the turn's `Done means:` line names a
+             runnable command, and the turn holds no successful run of that
+             command after its last edit (the exit condition is stated first
+             and never relaxed). Runs are read from the lead's witness lines
+             (`scripts/witness.py`, this turn's `prompt_id`), the transcript
+             when there are none; a command matches on its core tokens -
+             interpreter, flags, quoting and directories aside. A `Done means`
+             that is an `Assumption:` or names no command is judgment, never
+             bounced. Asked once per turn: the second unproven `DONE:` passes
+             with a notice and the lead's claim stands as written.
 
 `BLOCKED:` ends the turn when it is backed - it is the lead's twin of a
 subagent's `MISSING: <field>`, and a claim like any other. Backed means the
@@ -93,12 +103,18 @@ starts with the command tags, and a refused tool call recorded as a
 `tool_result` whose body starts with one of REFUSAL_MARKERS (observed
 2026-09-25, 2.1.281: "Permission for this action was denied by the Claude Code
 auto mode classifier. Reason: [...]", "The user doesn't want to proceed with
-this tool use."; the tuple is kept equal to friction.py's by the tests).
+this tool use."; the tuple is kept equal to friction.py's by the tests). The
+completion gate also reads `session_id` and the lead's witness lines at
+`<EVIDENCE_ROOT>/<session_id>/witness-lead.jsonl` (`prompt_id`, `tool`,
+`event`, `command`, `interrupted`, `text` - the format `scripts/witness.py`
+documents), and transcript `tool_use` / `tool_result` pairs when the file holds
+none of this turn's calls.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -302,13 +318,54 @@ HOOK_FEEDBACK = re.compile(r"^(\w+) hook feedback:\n\[(.*?)\]: ", re.DOTALL)
 OWN_HEADER = "(no-punt)."  # every bounce this hook writes carries it, whatever the wiring calls the script
 COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 TAG_BLOCK = re.compile(r"<(system-reminder|ide_selection|command-message|command-name)>.*?</\1>", re.DOTALL)
-DONE_MEANS = re.compile(r"(?im)^[ \t*#>_-]*done\s+means\b[^\w\n]*(.+?)\s*$")
+# The separator stops at a backtick: eating the opening one left the quoted line with a stray closing one.
+DONE_MEANS = re.compile(r"(?im)^[ \t*#>_-]*done\s+means\b[^\w\n`]*(.+?)\s*$")
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 ENTER = "<command-name>/lost-mary</command-name>"
 RESET = "<command-name>/clear</command-name>"
 # Tools whose use makes a turn "work" that must close on DONE / IN FLIGHT / BLOCKED; a turn that only
 # read files to answer a question may end however it likes.
 WORK_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "Agent"})
+
+
+# --- the completion gate: a `DONE:` turn re-ran the command its `Done means:` names ------------------
+EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+RUN_TOOLS = frozenset({"Bash", "PowerShell"})
+# The witness file (scripts/witness.py); these mirror check-evidence.py, and tests/test-hooks.py pins them equal.
+EVIDENCE_ROOT_ENV = "EVIDENCE_ROOT"
+DEFAULT_EVIDENCE_ROOT = Path.home() / ".claude" / "agent-library" / "evidence"
+ID_OK = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+WITNESS_LEAD_FILE = "witness-lead.jsonl"
+WITNESS_LINE_START = '{"v":'
+WITNESS_OK = "PostToolUse"  # the event is the pass signal; a non-zero exit arrives as PostToolUseFailure
+# A run whose output reports a failure did not pass, whatever its exit (`pytest | tail` hands back tail's).
+FAILED_OUTPUT = re.compile(r"(?im)^\s*Exit code\s+[1-9]\d*|\b[1-9]\d*\s+failed\b")
+BACKTICK_SPAN = re.compile(r"`([^`\n]+)`")
+# Without backticks the command is what precedes the expected result: `pytest -q -> 41 passed`, `pytest -q passes`.
+OUTCOME_SPLIT = re.compile(
+    r"\s*(?:->|=>|→)\s*|\s+(?:passes|pass|passed|prints|shows|exits|returns|succeeds|reports|outputs|says"
+    r"|is|are|stays|runs|clean|green)\b",
+    re.IGNORECASE,
+)
+ASSUMED = re.compile(r"\bassum", re.IGNORECASE)  # "Done means (Assumption): ..." is judgment, not a gate
+# A first token that makes a span a command rather than a file name or an expected output.
+COMMAND_HEADS = frozenset(
+    {
+        "pytest", "py.test", "uv", "uvx", "ruff", "ty", "mypy", "pyright", "tox", "nox", "npm", "pnpm", "yarn",
+        "npx", "node", "deno", "bun", "tsc", "eslint", "jest", "vitest", "cargo", "go", "make", "just", "dotnet",
+        "gradle", "gradlew", "mvn", "bash", "sh", "pwsh", "powershell", "git", "gh", "claude", "curl", "docker",
+        "kubectl", "terraform", "cmake", "ctest", "bundle", "rake", "rspec", "java", "dart", "flutter", "cd",
+    }
+)  # fmt: skip
+# Tokens that say how a command is launched, not what it runs: `python -m pytest` and `uv run pytest` are `pytest`.
+LAUNCHERS = frozenset(
+    {"py", "uv", "uvx", "run", "node", "npx", "bash", "sh", "pwsh", "powershell", "cmd", "exec", "time"}
+)
+PYTHON_NAME = re.compile(r"^python[\d.]*w?$")
+SCRIPT_SUFFIXES = (".sh", ".ps1", ".exe", ".bat", ".cmd")
+ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+REDIRECT = re.compile(r"^\d*[<>]")
+EDGE_PUNCT = "\"'`;|&(){}<>,"
 
 IDLE_CAP = 2  # bounces in a row with no tool call after them: the model only rephrased
 TURN_CAP = 6  # bounces in one turn, progress or not; Claude Code overrides at eight
@@ -376,6 +433,12 @@ UNCLOSED_BODY = (
     "remains, do it now - all of it - then close with the line that is true."
 )
 LOST_MARY_CLOSE = "Close the turn with `DONE:`, `IN FLIGHT:` or `BLOCKED:` - the line that is true."
+COMPLETION_HEADER = "DONE: is a claim, and the check it rests on has not run (no-punt)."
+COMPLETION_BODY = (
+    "Your `Done means` names {phrase}: this turn holds no successful run of it after its last edit. Re-run that "
+    "command now and close on `DONE:` with what it showed. If it cannot pass yet, close on `IN FLIGHT: <the agent "
+    "or branch carrying it>` or `BLOCKED: <what stops it>` instead - the predicate is never relaxed to fit a result."
+)
 SUBAGENT_HEADER = "The report is not finished (no-punt)."
 SUBAGENT_BODY = (
     "Your final message stops to ask: {phrase!r}. A subagent cannot ask anyone - the lead reads only your "
@@ -386,8 +449,17 @@ SUBAGENT_BODY = (
 
 @dataclass(frozen=True)
 class HandBack:
-    kind: str  # "parked" | "assigned" | "go-ahead" | "remaining" | "question" | "unclosed" | "blocked"
+    kind: str  # "parked" | "assigned" | "go-ahead" | "remaining" | "question" | "unclosed" | "blocked" | "unproven"
     phrase: str
+
+
+@dataclass
+class Step:
+    """An edit or a run in the turn, in the order it happened; `ok` None = its result is not on record yet."""
+
+    kind: str  # "edit" | "run"
+    command: str = ""
+    ok: bool | None = None
 
 
 @dataclass
@@ -403,6 +475,9 @@ class Turn:
     lost_mary: bool = False  # /lost-mary invoked since the last /clear
     task: str = ""  # the user's own words that started the turn
     done_means: str = ""  # the `Done means` line the lead wrote in this turn, if any
+    done_means_raw: str = ""  # the same line as written, backticks kept: where the gate reads its command
+    gated: int = 0  # of the bounces, those of the completion gate (it asks once per turn)
+    steps: list[Step] = field(default_factory=list)  # the transcript's edits and runs, the witness file's fallback
     seen: set[str] = field(default_factory=set)  # feedback record uuids counted (a resume repeats them)
 
 
@@ -544,6 +619,7 @@ def turn_so_far(transcript: Path, prompt_id: str | None) -> Turn:
     turn = Turn()
     collecting = prompt_id is None
     reviewed = False  # a `review` agent was spawned earlier in the session (any turn)
+    pending: dict[str, Step] = {}  # tool_use id -> the step its result completes
     with transcript.open("r", encoding="utf-8", errors="replace") as handle:
         for line in handle:
             if '"user"' not in line and '"assistant"' not in line:
@@ -587,6 +663,12 @@ def turn_so_far(transcript: Path, prompt_id: str | None) -> Turn:
                             turn.refused = True
                         else:
                             turn.merge_unreviewed = True
+            if kind == "user":
+                for result in blocks_of(content, "tool_result"):
+                    step = pending.pop(str(result.get("tool_use_id")), None)
+                    if step is not None:
+                        failed = result.get("is_error") is True or bool(FAILED_OUTPUT.search(result_body(result)))
+                        step.ok = not failed if step.kind == "run" else result.get("is_error") is not True
             if kind == "user" and own_feedback(content):
                 uid = record.get("uuid")
                 if isinstance(uid, str) and uid:
@@ -595,16 +677,29 @@ def turn_so_far(transcript: Path, prompt_id: str | None) -> Turn:
                     turn.seen.add(uid)
                 turn.bounces += 1
                 turn.idle += 1
+                if COMPLETION_HEADER in str(content)[:600]:
+                    turn.gated += 1
             elif kind == "assistant":
                 tools = blocks_of(content, "tool_use")
                 if tools:
                     turn.idle = 0
                     if any(str(tool.get("name")) in WORK_TOOLS for tool in tools):
                         turn.worked = True
+                for tool in tools:
+                    name = tool.get("name")
+                    if name in EDIT_TOOLS or name in RUN_TOOLS:
+                        tool_input = tool.get("input")
+                        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+                        kind_of = "edit" if name in EDIT_TOOLS else "run"
+                        step = Step(kind_of, command if isinstance(command, str) else "")
+                        turn.steps.append(step)
+                        pending[str(tool.get("id"))] = step
                 if not turn.done_means:
                     framed = DONE_MEANS.search(text_of(content))
                     if framed:
                         turn.done_means = " ".join(CONTROL.sub("", framed.group(1)).replace("**", "").split())[:200]
+                        raw = re.split(r"(?i)means", framed.group(0), maxsplit=1)[-1]
+                        turn.done_means_raw = CONTROL.sub("", raw)[:400]
     return turn
 
 
@@ -764,6 +859,137 @@ def blocked_backed(text: str, refused: bool) -> bool:
     return any(not MENU_QUESTION.search(q.group(0)) for q in FACT_QUESTION.finditer(paragraph))
 
 
+def token_key(token: str) -> str:
+    """One shell token as the gate compares it: unquoted, lower case, the last path part, no `.exe`."""
+    key = token.strip(EDGE_PUNCT).replace("\\", "/").lower().rstrip("/")
+    key = key.rsplit("/", 1)[-1]
+    return key[:-4] if key.endswith(".exe") else key
+
+
+def core_tokens(command: str) -> list[str]:
+    """What a command runs, without how it is launched: `python -m pytest -q tests/x.py` -> pytest, x.py.
+
+    Interpreters, launchers, flags, environment assignments and redirections drop out, and a path counts by its
+    last part - so the Done-means command and the run differ freely in quoting, directories and flags.
+    """
+    core: list[str] = []
+    for raw in command.split():
+        if ENV_ASSIGN.match(raw) or REDIRECT.match(raw):
+            continue
+        key = token_key(raw)
+        if not key or key.startswith("-") or key in LAUNCHERS or PYTHON_NAME.match(key) or key in core:
+            continue
+        core.append(key)
+    return core
+
+
+def runs_command(command: str, core: list[str]) -> bool:
+    """Whether a run's command carries every core token of the Done-means command (`--x=y` counts as x and y)."""
+    keys = {token_key(piece) for raw in command.split() for piece in raw.split("=")}
+    return bool(core) and all(token in keys for token in core)
+
+
+def looks_like_command(text: str) -> bool:
+    """A span that starts with an executable: a known tool, a python, `./script` or a script file - not a file name."""
+    words = [w for w in text.split() if not ENV_ASSIGN.match(w)]
+    if not words:
+        return False
+    head = words[0].strip(EDGE_PUNCT)
+    if head.startswith(("./", ".\\")) or head.lower().endswith(SCRIPT_SUFFIXES):
+        return True
+    key = token_key(head)
+    return key in COMMAND_HEADS or bool(PYTHON_NAME.match(key))
+
+
+def done_commands(raw: str) -> list[str]:
+    """The runnable commands a `Done means` line names: its backtick spans that are commands, else its leading text.
+
+    Empty - no gate - when the line is an Assumption or names no command: a predicate like "the page shows the
+    new total" is judgment, and the gate does not guess at it.
+    """
+    text = raw.strip().lstrip(":*_ \t").strip()
+    if not text or ASSUMED.search(BACKTICK_SPAN.sub(" ", text)):
+        return []
+    spans = [span.strip() for span in BACKTICK_SPAN.findall(text)]
+    if spans:
+        return [span for span in spans if looks_like_command(span)]
+    head = OUTCOME_SPLIT.split(text, maxsplit=1)[0].strip().rstrip(".,;:")
+    return [head] if head and looks_like_command(head) else []
+
+
+def parse_witness_line(text: str) -> Any:
+    """One witness line as JSON, recovering the intact half of a torn one (check-evidence.py does the same)."""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    start = text.rfind(WITNESS_LINE_START)
+    if start <= 0:
+        return None
+    try:
+        return json.loads(text[start:])
+    except json.JSONDecodeError:
+        return None
+
+
+def witness_steps(payload: dict[str, Any]) -> list[Step] | None:
+    """The lead's edits and runs in this turn from its witness file; None (use the transcript) when it has none.
+
+    The witness file is appended as each call completes, so it cannot lag the way the transcript can. Only the
+    lead's own file: a run an agent did is a claim in its report, not a re-run by the lead.
+    """
+    session_id, prompt_id = payload.get("session_id"), payload.get("prompt_id")
+    if not isinstance(session_id, str) or not ID_OK.match(session_id) or not isinstance(prompt_id, str):
+        return None
+    path = Path(os.environ.get(EVIDENCE_ROOT_ENV) or DEFAULT_EVIDENCE_ROOT) / session_id / WITNESS_LEAD_FILE
+    if not prompt_id or not path.is_file():
+        return None
+    steps: list[Step] = []
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            record = parse_witness_line(line.strip()) if line.strip() else None
+            if not isinstance(record, dict) or record.get("prompt_id") != prompt_id:
+                continue
+            tool, passed = record.get("tool"), record.get("event") == WITNESS_OK
+            if tool in EDIT_TOOLS:
+                if passed:
+                    steps.append(Step("edit", "", True))
+            elif tool in RUN_TOOLS and isinstance(record.get("command"), str):
+                output = record.get("text")
+                failed = record.get("interrupted") is True or bool(FAILED_OUTPUT.search(str(output or "")))
+                steps.append(Step("run", record["command"], passed and not failed))
+    return steps or None
+
+
+def completion_gap(payload: dict[str, Any], turn: Turn) -> HandBack | None:
+    """A `DONE:` whose Done-means command has no successful run after the turn's last edit, or None.
+
+    A run whose result is not on record yet (the transcript lags) is given the benefit of the doubt; a failed
+    one is not. When the command ran several times after the last edit, the latest run decides.
+    """
+    commands = done_commands(turn.done_means_raw)
+    if not commands:
+        return None
+    try:
+        steps = witness_steps(payload)
+    except OSError as exc:
+        notice(f"witness file unreadable ({exc}); using the transcript")
+        steps = None
+    steps = turn.steps if steps is None else steps
+    last_edit = max((i for i, s in enumerate(steps) if s.kind == "edit" and s.ok is not False), default=-1)
+    for command in commands:
+        core = core_tokens(command)
+        if not core:
+            continue
+        matching = [(i, s) for i, s in enumerate(steps) if s.kind == "run" and runs_command(s.command, core)]
+        after = [s for i, s in matching if i > last_edit]
+        if after and after[-1].ok is not False:
+            continue
+        why = "its last run failed" if after else "it ran only before the last edit" if matching else "it never ran"
+        return HandBack("unproven", f"`{command}` ({why})")
+    return None
+
+
 def bounce_text(found: HandBack, subagent: bool, turn: Turn) -> str:
     if subagent:
         return f"{SUBAGENT_HEADER}\n{SUBAGENT_BODY.format(phrase=found.phrase)}"
@@ -774,12 +1000,14 @@ def bounce_text(found: HandBack, subagent: bool, turn: Turn) -> str:
         lines = [ASSIGNED_HEADER, body.format(phrase=found.phrase)]
     elif found.kind == "blocked":
         lines = [BLOCKED_HEADER, BLOCKED_BODY.format(phrase=found.phrase)]
+    elif found.kind == "unproven":
+        lines = [COMPLETION_HEADER, COMPLETION_BODY.format(phrase=found.phrase)]
     else:
         body = {"remaining": REMAINING_BODY, "unclosed": UNCLOSED_BODY}.get(found.kind, GO_AHEAD_BODY)
         lines = [OPEN_HEADER, body.format(phrase=found.phrase)]
     if turn.merge_unreviewed and found.kind in ("assigned", "blocked"):
         lines.append(MERGE_REMEDY)
-    if turn.lost_mary and found.kind not in ("unclosed", "assigned", "blocked"):
+    if turn.lost_mary and found.kind not in ("unclosed", "assigned", "blocked", "unproven"):
         lines.append(LOST_MARY_CLOSE)
     if turn.done_means:
         lines.append(f"Done means, as you framed it: {turn.done_means}")
@@ -819,7 +1047,12 @@ def main() -> int:
         found = hand_back(message, scope)
         if found is None and turn.lost_mary and turn.worked and not subagent and not states:
             found = HandBack("unclosed", "no DONE:, IN FLIGHT: or BLOCKED: line")
+        if found is None and "DONE" in states and not subagent:
+            found = completion_gap(payload, turn)
     if found is None:
+        return 0
+    if found.kind == "unproven" and turn.gated:
+        notice("the Done-means run was asked for once in this turn - allowing; the DONE: claim stands as written")
         return 0
     if payload.get("stop_hook_active") is True and not turn.found:
         notice("no turn to count bounces from - one strike; allowing")

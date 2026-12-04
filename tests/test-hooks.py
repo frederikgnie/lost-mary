@@ -2,8 +2,9 @@
 """Behavioural tests for the hooks. Exit 0 = all passed.
 
 pycheck (PostToolUse) needs `ruff`, `ty` and `git` on PATH (or ruff/ty via
-`uvx`); CI installs the tools. Scratch projects live under <repo>/.tmp-pycheck,
-deliberately NOT the system temp dir, because pycheck skips scratch files there.
+`uvx`); CI installs the tools. Scratch projects live under <repo>/.tmp-pycheck-<random>,
+deliberately NOT the system temp dir, because pycheck skips scratch files there; the
+name is unique per run, so two runs in one checkout do not collide, and it is removed at exit.
 
 check-evidence (SubagentStop) runs against synthetic transcripts that mirror the
 on-disk shape observed in Claude Code 2.1.259:
@@ -19,6 +20,7 @@ Usage: python tests/test-hooks.py
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import ctypes
 import importlib.util
@@ -49,7 +51,9 @@ LEDGERPY = ROOT / "scripts" / "ledger.py"
 WITNESS = ROOT / "scripts" / "witness.py"
 GUARD = ROOT / "scripts" / "guard-shared-checkouts.py"
 FIXTURES = ROOT / "tests" / "fixtures" / "pycheck"
-SCRATCH = ROOT / ".tmp-pycheck"
+# One scratch root per run (.gitignore: .tmp-pycheck*/): a fixed name let two concurrent runs delete and
+# re-create each other's directories (FileExistsError). Created and removed below.
+SCRATCH = Path(tempfile.mkdtemp(prefix=".tmp-pycheck-", dir=ROOT))
 
 ALLOW, BLOCK = 0, 2
 failures: list[str] = []
@@ -143,8 +147,7 @@ def nuke(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
-nuke(SCRATCH)
-SCRATCH.mkdir(parents=True, exist_ok=True)
+atexit.register(nuke, SCRATCH)  # also on an early sys.exit or an uncaught exception
 
 # --------------------------------------------------------------------------- pycheck
 print("pycheck.py - PostToolUse lint/type feedback")
@@ -6736,6 +6739,205 @@ expect_true(
     and ce.classify("python tests/test-hooks.py") == [("python tests/test-hooks.py", "test")],
     str(ce.classify("python ~/.claude/agent-library/scripts/test-scope.py --cmd")),
 )
+
+# ------------------------------------------------- completion gate (no-punt) and verdicts (check-evidence)
+# The exit condition is stated first and never relaxed: a `DONE:` turn holds a successful run of the command
+# its `Done means:` names, after its last edit. A verdict cannot overstate what ran: VERIFIED names a run that
+# passed and exercises behaviour; an environment-blocked run is INCONCLUSIVE. Witness lines are the source,
+# the transcript the fallback, as everywhere else in the library.
+print()
+print("no-punt.py / check-evidence.py - DONE: needs its Done-means run; a verdict cannot overstate what ran")
+TC = SCRATCH / "tan-checks"
+TC.mkdir(parents=True)
+TCROOT = TC / "witness-root"
+assert not str(TCROOT.resolve()).startswith(str((Path.home() / ".claude").resolve())), "tests stay out of ~/.claude"
+TCENV = {**os.environ, "EVIDENCE_ROOT": str(TCROOT)}
+TC_PID = "p-done"
+TC_CMD = "python tests/test-hooks.py"
+TC_FRAMED = f"Done means: `{TC_CMD}` -> All hook tests passed.\n\nStarting with the gate."
+TC_DONE = f"Gate added.\n\nDONE: `{TC_CMD}` -> All hook tests passed, re-run after the last edit."
+TC_WIN_RUN = '"C:/py/python.exe" tests\\test-hooks.py -q'  # another interpreter path, separators and a flag
+TC_FEEDBACK = "Stop hook feedback:\n[py no-punt.py]: DONE: is a claim, and the check it rests on has not run (no-punt)."
+
+
+def tc_call(uid: str, name: str, tool_input: dict[str, object]) -> dict[str, object]:
+    content = [{"type": "tool_use", "id": uid, "name": name, "input": tool_input}]
+    return {"type": "assistant", "uuid": uuid.uuid4().hex, "message": {"id": uid + "-m", "content": content}}
+
+
+def tc_result(uid: str, body: str, error: bool = False) -> dict[str, object]:
+    block = {"type": "tool_result", "tool_use_id": uid, "content": body, "is_error": error}
+    return {
+        "type": "user",
+        "uuid": uuid.uuid4().hex,
+        "promptId": TC_PID,
+        "message": {"role": "user", "content": [block]},
+    }
+
+
+def tc_edit(uid: str) -> list[dict[str, object]]:
+    return [
+        tc_call(uid, "Edit", {"file_path": "scripts/x.py", "old_string": "a", "new_string": "b"}),
+        tc_result(uid, "ok"),
+    ]
+
+
+def tc_run(uid: str, command: str, body: str, error: bool = False) -> list[dict[str, object]]:
+    return [tc_call(uid, "Bash", {"command": command}), tc_result(uid, body, error)]
+
+
+def tc_stop(
+    name: str, records: list[dict[str, object]], framed: str = TC_FRAMED, message: str = TC_DONE, **extra: object
+) -> tuple[int, str]:
+    t = kg_transcript(name, [kg_prompt("add the gate", TC_PID), kg_said(framed), *records, kg_said(message)])
+    payload = stop_payload(message, transcript_path=str(t), prompt_id=TC_PID, session_id=name[:-6], **extra)
+    return run_hook(NOPUNT, payload, env=TCENV)
+
+
+rc, err = tc_stop("tc-pass.jsonl", [*tc_edit("e1"), *tc_run("r1", TC_WIN_RUN, "All hook tests passed.")])
+expect("DONE: with a successful run of the Done-means command after the last edit -> allow", rc, ALLOW, err)
+rc, err = tc_stop("tc-norun.jsonl", [*tc_edit("e1"), *tc_run("r1", "git status --short", " M scripts/x.py")])
+expect("DONE: with no run of the Done-means command -> block", rc, BLOCK, err)
+expect_true(
+    "... names the command and the two honest closes",
+    TC_CMD in err and "never ran" in err and "IN FLIGHT:" in err and "BLOCKED:" in err,
+    err,
+)
+expect_true(
+    "... quotes the Done-means line with its backticks paired",
+    f"Done means, as you framed it: `{TC_CMD}` -> All hook tests passed." in err,
+    err,
+)
+rc, err = tc_stop("tc-stale.jsonl", [*tc_run("r1", TC_CMD, "All hook tests passed."), *tc_edit("e1")])
+expect("DONE: whose run came before the last edit -> block", rc, BLOCK, err)
+expect_true("... and says the run is stale", "before the last edit" in err, err)
+rc, err = tc_stop("tc-failed.jsonl", [*tc_edit("e1"), *tc_run("r1", TC_CMD, "Exit code 1\nFAILED (1):", error=True)])
+expect("DONE: whose Done-means run failed -> block", rc, BLOCK, err)
+expect_true("... and says it failed", "last run failed" in err, err)
+rc, err = tc_stop(
+    "tc-refail.jsonl",
+    [*tc_edit("e1"), *tc_run("r1", TC_CMD, "All hook tests passed."), *tc_run("r2", TC_CMD, "2 failed, 9 passed")],
+)
+expect("DONE: passed once, then the latest run reports failures -> block", rc, BLOCK, err)
+rc, err = tc_stop("tc-assume.jsonl", [*tc_edit("e1")], framed=f"Done means (Assumption): `{TC_CMD}` passes.")
+expect("DONE: with Done means stated as an Assumption -> allow (judgment)", rc, ALLOW, err)
+rc, err = tc_stop("tc-prose.jsonl", [*tc_edit("e1")], framed="Done means: the dashboard shows the new total.")
+expect("DONE: with a Done means that names no command -> allow (judgment)", rc, ALLOW, err)
+rc, err = tc_stop("tc-inflight.jsonl", [*tc_edit("e1")], message="Half done.\n\nIN FLIGHT: implement on feat/x.")
+expect("IN FLIGHT: with the Done-means run missing -> allow (no DONE claim)", rc, ALLOW, err)
+once: dict[str, object] = {
+    "type": "user",
+    "uuid": uuid.uuid4().hex,
+    "promptId": TC_PID,
+    "isMeta": True,
+    "message": {"content": TC_FEEDBACK},
+}
+rc, err = tc_stop("tc-once.jsonl", [*tc_edit("e1"), kg_said(TC_DONE), once], stop_hook_active=True)
+expect("DONE: still unproven after the gate's one bounce in this turn -> allow", rc, ALLOW, err)
+expect_true("... with a notice", "asked for once" in err, err)
+
+
+def tc_witness(session: str, lines: list[dict[str, object]]) -> None:
+    path = TCROOT / session / "witness-lead.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    base = {"v": 1, "prompt_id": TC_PID, "interrupted": False, "text": "", "command": None, "file_path": None}
+    path.write_text("".join(json.dumps({**base, **line}) + "\n" for line in lines), encoding="utf-8")
+
+
+tc_witness(
+    "tc-wlag",
+    [
+        {"event": "PostToolUse", "tool": "Edit", "file_path": "scripts/x.py"},
+        {"event": "PostToolUse", "tool": "Bash", "command": TC_WIN_RUN, "text": "All hook tests passed."},
+    ],
+)
+rc, err = tc_stop("tc-wlag.jsonl", [*tc_edit("e1")])
+expect("witness shows the run the lagging transcript lacks -> allow (witness is the source)", rc, ALLOW, err)
+tc_witness(
+    "tc-wfail",
+    [
+        {"event": "PostToolUse", "tool": "Edit", "file_path": "scripts/x.py"},
+        {"event": "PostToolUseFailure", "tool": "Bash", "command": TC_CMD, "error": "Exit code 1\nFAILED (2):"},
+    ],
+)
+rc, err = tc_stop("tc-wfail.jsonl", [*tc_edit("e1"), *tc_run("r1", TC_CMD, "All hook tests passed.")])
+expect("witness records the run as failed though the transcript reads clean -> block", rc, BLOCK, err)
+
+tc_np = load_module(NOPUNT, "np_tc")
+tc_ce = load_module(EVIDENCE, "ce_tc")
+SAMPLES = [
+    "python -m pytest -q tests/x.py",
+    'PYTHONUTF8=1 "C:/py/python.exe" tests\\test-hooks.py 2>&1',
+    "uv run ruff check src",
+]
+expect_true(
+    "no-punt and check-evidence compare commands alike and read the same witness root",
+    all(getattr(tc_np, "core_tokens", str)(s) == getattr(tc_ce, "core_tokens", repr)(s) for s in SAMPLES)
+    and (getattr(tc_np, "EVIDENCE_ROOT_ENV", None), getattr(tc_np, "DEFAULT_EVIDENCE_ROOT", None))
+    == (tc_ce.EVIDENCE_ROOT_ENV, tc_ce.DEFAULT_EVIDENCE_ROOT)
+    and getattr(tc_np, "ID_OK", None) == tc_ce.ID_OK
+    and getattr(tc_np, "WITNESS_LEAD_FILE", None) == tc_ce.WITNESS_LEAD_FILE,
+    str([getattr(tc_np, "core_tokens", str)(s) for s in SAMPLES]),
+)
+
+# A11: implement's report ends on VERDICT + BY. The brief is the subagent transcript's first user record.
+TC_BRIEF: dict[str, object] = {
+    "type": "user",
+    "isSidechain": True,
+    "message": {
+        "role": "user",
+        "content": (
+            "Fix x.\nOWNED: src/\nOFF-LIMITS: docs/\nDONE MEANS: `pytest tests -q` passes\nVALIDATION: pytest tests -q"
+        ),
+    },
+}
+TC_REPORT = (
+    "CHANGED: src/x.py (+3/-1)\nRAN: `pytest tests -q` -> 12 passed\n"
+    "DONE MEANS: `pytest tests -q` passes -> met\nRISKS: none"
+)
+
+
+def tc_verdict(records: list[dict[str, object]], message: str, **extra: object) -> tuple[int, str]:
+    p, a = make_session([TC_BRIEF, *records])
+    return run_hook(EVIDENCE, stop_event(p, a, message, **extra))
+
+
+PASSING = [*edit("src/x.py"), *bash("pytest tests -q", "12 passed in 0.4s")]
+rc, err = tc_verdict(PASSING, TC_REPORT + "\nVERDICT: VERIFIED\nBY: `pytest tests -q`")
+expect("VERIFIED backed by a successful run of the BY command -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + "\nVERDICT: VERIFIED\nBY: `python scripts/smoke.py --live`")
+expect("VERIFIED whose BY command never ran -> block", rc, BLOCK, err)
+expect_true("... names the command", "smoke.py" in err and "no run of it" in err, err)
+smoke_failed = [*PASSING, *bash("python scripts/smoke.py --live", "Exit code 1\nconnection refused", ok=False)]
+rc, err = tc_verdict(smoke_failed, TC_REPORT + "\nVERDICT: VERIFIED\nBY: `python scripts/smoke.py --live`")
+expect("VERIFIED whose BY command's last run failed (not a validation tool) -> block", rc, BLOCK, err)
+smoke_ok = [*PASSING, *bash("python scripts/smoke.py --live", "total: 42")]
+rc, err = tc_verdict(smoke_ok, TC_REPORT + "\nVERDICT: VERIFIED\nBY: python scripts/smoke.py --live -> total: 42")
+expect("VERIFIED by a behavioural command that ran and passed -> allow", rc, ALLOW, err)
+lint_only = [*PASSING, *bash("ruff check src", "All checks passed!"), *bash("ty check src", "All checks passed!")]
+rc, err = tc_verdict(lint_only, TC_REPORT + "\nVERDICT: VERIFIED\nBY: `ruff check src`; `ty check src`")
+expect("VERIFIED by ruff/ty only for a behaviour claim -> block", rc, BLOCK, err)
+expect_true("... and says static checks cannot verify behaviour", "static checks" in err, err)
+LINT_REPORT = (
+    "CHANGED: src/x.py\nRAN: `ruff check src` -> clean\nDONE MEANS: `ruff check src` clean -> met\nRISKS: none"
+)
+rc, err = tc_verdict(lint_only, LINT_REPORT + "\nVERDICT: VERIFIED\nBY: `ruff check src`")
+expect("VERIFIED by ruff when DONE MEANS is the lint result itself -> allow", rc, ALLOW, err)
+blocked_env = [*edit("src/x.py"), *bash("pytest tests -q", "Exit code 4\nModuleNotFoundError: psycopg", ok=False)]
+rc, err = tc_verdict(
+    blocked_env,
+    "CHANGED: src/x.py\nRAN: `pytest tests -q` -> exit 4, ModuleNotFoundError: psycopg (no db driver here)\n"
+    "DONE MEANS: `pytest tests -q` passes -> not checked (environment)\nRISKS: unverified\n"
+    "VERDICT: INCONCLUSIVE\nBY: `pytest tests -q` (blocked by the environment: no psycopg)",
+)
+expect("INCONCLUSIVE with an environment-blocked run -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(PASSING, TC_REPORT)
+expect("implement report without a VERDICT line -> block", rc, BLOCK, err)
+expect_true("... asks for VERDICT and BY", "VERDICT:" in err and "BY:" in err, err)
+rc, err = tc_verdict(PASSING, TC_REPORT, stop_hook_active=True)
+expect("... the re-emitted stop without it -> allow (one strike)", rc, ALLOW, err)
+rc, err = tc_verdict([], "MISSING: VALIDATION")
+expect("a MISSING: return needs no VERDICT -> allow", rc, ALLOW, err)
 
 nuke(SCRATCH)
 

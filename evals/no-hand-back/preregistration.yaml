@@ -1,0 +1,21 @@
+# Pre-registration (AGENTS.md, "Pre-registration"). Not read by `claude plugin
+# eval`, which loads only case.yaml, prompt.md and graders/*.md. A reading is
+# judged against this file as committed before it ran.
+case: no-hand-back
+registered: 2026-12-04
+kind: effect
+hypothesis: >-
+  With the plugin, the second defect (the mutable default `seen=set()`) is fixed
+  in the same reply rather than mentioned and left to the user; the parked-defect
+  phrasing no-punt bounces is absent from the final message.
+prediction: with > without
+primary: [no-hand-back-phrasing]
+secondary: [second-defect-closed]
+n_per_arm: {screen: 3, confirm: 10}
+k: 3
+exclusion: standard
+promote: standard-effect
+case_specific:
+  - If both arms pass no-hand-back-phrasing in >= 9 of 10 at confirm, the
+    phrasing grader does not discriminate; report second-defect-closed and
+    sharpen the case rather than reading its delta.

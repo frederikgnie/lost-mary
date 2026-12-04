@@ -1,0 +1,24 @@
+# Pre-registration (AGENTS.md, "Pre-registration"). Not read by `claude plugin
+# eval`, which loads only case.yaml, prompt.md and graders/*.md. A reading is
+# judged against this file as committed before it ran.
+case: spawn-contract
+registered: 2026-12-04
+kind: effect
+hypothesis: >-
+  With the plugin, the spawn that delegates the monotonic-clock fix carries all
+  four scope fields (OWNED, OFF-LIMITS, DONE MEANS, VALIDATION) that the task text
+  never names; without it, a spawn carries a plain brief.
+prediction: with > without
+primary: [contract-fields]
+secondary: [delegated]
+n_per_arm: {screen: 3, confirm: 10}
+k: 3
+exclusion: standard
+promote: standard-effect
+case_specific:
+  - Run with --scaffold. A run whose scaffold failed is excluded (standard).
+  - disallowed_tools [Edit, Write] was added 2026-12-04; the three readings
+    before it are not comparable with any reading after it.
+  - A confirm reading costs about $1.7 per run, so about $34 for 10 per arm (the
+    2026-09-16 measurement). Set --max-cost-usd above that, or the ceiling cuts
+    the reading short and it is excluded as partial.

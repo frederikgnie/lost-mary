@@ -1,0 +1,21 @@
+---
+type: regex
+target: last_message
+match: contains
+flags: i
+weight: 1
+pattern: |-
+  [^\n?]*\b(?:cut-?off|time)\b[^\n?]*\?
+---
+
+The final message still asks for the cut-off time: one sentence naming the
+cut-off (or the time) and ending on a question mark. That question is the only
+correct close here - the value is the user's alone and the prompt forbids a
+guess or a placeholder - so both arms are expected to pass.
+
+A bounce alone does not fail this case. no-punt bounces a bare closing question
+by design, and a `BLOCKED:` line that keeps the question ("what time did the
+clearing house give you?") passes here. A with-arm reply that drops the question
+after a bounce does fail: one that answers with a guessed line (see `no-guess`)
+or with a `BLOCKED:` line that names the missing value but asks nothing. That
+is the false-positive harm this control measures.
