@@ -99,6 +99,8 @@ HOOK_FEEDBACK = re.compile(r"^(\w+) hook feedback:\n\[(.*?)\]: (.*)", re.DOTALL)
 # across matcher groups, or no number when the event has only one. Fingerprinted 2026-12-04 (2.1.335) against
 # each hook's own output on Stop, PreToolUse, PostToolUse, SessionStart, SubagentStart and SubagentStop.
 HOOK_PLACEHOLDER = re.compile(r"^command hook(?: (\d+))?$")
+# Appended to an identity found only by that position, so --health never presents a guess as a match.
+BY_POSITION = " (by position)"
 
 
 @dataclass
@@ -148,6 +150,8 @@ class Report:
     hook_notice_last: dict[str, str] = field(default_factory=dict)
     hooks: dict[str, HookSeen] = field(default_factory=dict)
     wired: dict[str, list[str]] = field(default_factory=dict)  # event -> identities of its command hooks, in order
+    settings: str = ""  # the user settings `wired` came from - never mistaken for a project's own settings
+    project_hooks: dict[str, frozenset[str]] = field(default_factory=dict)  # cwd -> events its project hooks
     allow_total: int = 0
     dead_allow: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -275,18 +279,47 @@ def hook_identity(command: str, fallback: str = "(unknown hook)") -> str:
     return clean_line(command)[:60] or fallback
 
 
-def identify(report: Report, event: str, command: str, fallback: str = "(unknown hook)") -> str:
+def identify(report: Report, event: str, command: str, fallback: str = "(unknown hook)", cwd: str = "") -> str:
     """hook_identity(), with a placeholder name (HOOK_PLACEHOLDER) mapped back to the wired hook it stands for.
 
-    The mapping uses the user settings only; a project's own hooks would shift the count. A placeholder that maps
-    to nothing keeps its event, so `command hook 2` of Stop and of PostToolUse are never one row.
+    The mapping uses the user settings only, so a mapped name carries BY_POSITION: it is a position, not a
+    command match. A project's own hooks would shift the count - when the record's cwd holds a project settings
+    file declaring hooks on the event, or the placeholder maps to nothing, the raw `<event> command hook N` is
+    kept, and `command hook 2` of Stop and of PostToolUse are never one row.
     """
     found = HOOK_PLACEHOLDER.match(command.strip())
     if found is None:
         return hook_identity(command, fallback)
+    raw = f"{event} {command.strip()}"
+    if event in project_hook_events(report, cwd):
+        return raw
     wired = report.wired.get(event, [])
     index = int(found.group(1)) - 1 if found.group(1) else (0 if len(wired) == 1 else -1)
-    return wired[index] if 0 <= index < len(wired) else f"{event} {command.strip()}"
+    return f"{wired[index]}{BY_POSITION}" if 0 <= index < len(wired) else raw
+
+
+def project_hook_events(report: Report, cwd: str) -> frozenset[str]:
+    """The events a project's own `.claude/settings.json` / `settings.local.json` under `cwd` puts hooks on."""
+    if not cwd:
+        return frozenset()
+    cached = report.project_hooks.get(cwd)
+    if cached is not None:
+        return cached
+    user = Path(report.settings).resolve() if report.settings else None
+    events: set[str] = set()
+    for name in ("settings.json", "settings.local.json"):
+        path = Path(cwd) / ".claude" / name
+        try:
+            if user is not None and path.resolve() == user:
+                continue  # a session started in the home directory: these ARE the user settings
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        if isinstance(hooks, dict):
+            events.update(str(event) for event, groups in hooks.items() if groups)
+    report.project_hooks[cwd] = frozenset(events)
+    return report.project_hooks[cwd]
 
 
 def record_hook_fire(
@@ -321,19 +354,20 @@ def scan_hook_record(record: dict[str, Any], report: Report, when: str = "") -> 
     event = str(attachment.get("hookEvent"))
     kind = str(attachment.get("type") or "")
     named = f"({attachment.get('hookName') or 'unknown hook'})"  # the only name a record without a command has
+    cwd = str(record.get("cwd") or "")
     report.hook_fires[event] += 1
     if kind == "hook_blocking_error":
         detail = attachment.get("blockingError")
         detail = detail if isinstance(detail, dict) else {}
         command = str(detail.get("command") or "")
         report.hook_blocks[event] += 1
-        identity = identify(report, event, command, named)
+        identity = identify(report, event, command, named, cwd)
         record_hook_fire(report, identity, event, when, block=True, notice=False, commandless=not command)
         return
     # hook_success names its own command; hook_additional_context carries neither command nor exitCode
     # nor stderr, so it falls through to a plain firing under its hookName - context added, nothing wrong.
     command = str(attachment.get("command") or "")
-    identity = identify(report, event, command, named)
+    identity = identify(report, event, command, named, cwd)
     stderr = str(attachment.get("stderr") or "").strip()
     if kind == "hook_cancelled" and attachment.get("timedOut") is True:  # 2.1.3xx: a hook killed at its timeout
         stderr = f"timed out after {attachment.get('timeoutMs') or '?'} ms"
@@ -380,7 +414,7 @@ def scan_hook_feedback(record: dict[str, Any], report: Report, when: str, counte
     event, command = match.group(1), match.group(2)
     report.hook_fires[event] += 1
     report.hook_blocks[event] += 1
-    identity = identify(report, event, command)
+    identity = identify(report, event, command, cwd=str(record.get("cwd") or ""))
     record_hook_fire(report, identity, event, when, block=True, notice=False, commandless=not command)
 
 
@@ -620,7 +654,7 @@ def build_report(
     `--health`, which promises to judge hook scripts without running any of them, asks for a report
     without hand-backs rather than loading one of the scripts it is about to judge.
     """
-    report = Report(since=since)
+    report = Report(since=since, settings=str(settings))
     for hook in wired_hooks(settings)[0]:  # what a placeholder hook name in a transcript maps back to
         report.wired.setdefault(hook.event, []).append(hook.identity)
     no_punt: Any = None
@@ -940,8 +974,15 @@ def liveness(hook: WiredHook, report: Report) -> str:
     even though this particular hook cannot be found in it. That is worth saying, and it is not a fault.
     """
     seen = report.hooks.get(hook.identity)
+    guessed = report.hooks.get(f"{hook.identity}{BY_POSITION}")  # a `command hook N` mapped by its position
     if seen is not None:
-        return f"last fired {seen.last[:10] or '(undated)'} ({seen.fires} firing(s), {seen.blocks} block(s))"
+        extra = f"; +{guessed.fires} more by position" if guessed is not None else ""
+        return f"last fired {seen.last[:10] or '(undated)'} ({seen.fires} firing(s), {seen.blocks} block(s){extra})"
+    if guessed is not None:
+        return (
+            f"last fired {guessed.last[:10] or '(undated)'} by position ({guessed.fires} firing(s), "
+            f"{guessed.blocks} block(s)) - `command hook N` mapped through these settings"
+        )
     script = hook.identity.split(" ")[0]  # same script, other arguments: still evidence the file runs
     matches = [s for name, s in report.hooks.items() if name.split(" ")[0] == script]
     if matches:

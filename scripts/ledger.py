@@ -385,9 +385,9 @@ def relative_edits(paths: Iterable[str], root: Path | None) -> list[str]:
 def build_entry(payload: dict[str, Any], transcript: Path, evidence_mod: Any, root: Path | None, repeat: bool) -> Entry:
     """A subagent's entry, from its whole transcript."""
     meta, prompt, branch = transcript_meta(transcript)
-    message = payload.get("last_assistant_message")
-    if not isinstance(message, str):  # omitted when the run ends on its handback call (2.1.334+)
-        message = evidence_mod.final_report(transcript) or ""
+    # the payload text and the SubagentHandback report together: 2.1.334+ omits the key when the run ends on its
+    # handback call, and otherwise it holds only the text before that call
+    message = evidence_mod.subagent_report(payload.get("last_assistant_message"), transcript) or ""
     records = list(iter_records(transcript))
     edited = relative_edits(edits_from(records), root)
     agent_type = payload.get("agent_type") if isinstance(payload.get("agent_type"), str) else ""

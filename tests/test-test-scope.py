@@ -12,6 +12,7 @@ Usage: python tests/test-test-scope.py
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -356,6 +357,48 @@ touch("src/pkg/alpha.py")
 expect("a gitignored dir and a symlinked/junctioned dir are not searched", scope(), ALPHA)
 write("conftest.py")  # a root conftest selects every listed test file
 expect("a root conftest does not reach them either", scope(), ALL_TESTS)
+
+# --- is_junction without Path.is_junction (Python < 3.12, where CI's 3.11 legs raised AttributeError) ------
+_spec = importlib.util.spec_from_file_location("test_scope_mod", SCOPE)
+assert _spec is not None and _spec.loader is not None
+_mod = importlib.util.module_from_spec(_spec)
+sys.modules["test_scope_mod"] = _mod  # registered before exec_module (dataclasses looks it up there)
+_spec.loader.exec_module(_mod)
+_is_junction = getattr(_mod, "is_junction", None)
+check("test-scope exposes is_junction()", callable(_is_junction))
+
+
+class _PrePath:
+    """The slice of Path that skipped()/is_junction() use, as Python 3.11 has it: no is_junction method."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def __fspath__(self) -> str:
+        return str(self.path)
+
+    def __truediv__(self, part: str) -> _PrePath:
+        return _PrePath(self.path / part)
+
+    def is_symlink(self) -> bool:
+        return self.path.is_symlink()
+
+    def exists(self) -> bool:
+        return self.path.exists()
+
+
+if callable(_is_junction):
+    on_windows = sys.platform == "win32"
+    check(
+        "fallback: a junction is a junction on Windows (a symlink is not one elsewhere)",
+        _is_junction(_PrePath(link)) is on_windows,
+    )
+    check("fallback: a plain directory is not a junction", _is_junction(_PrePath(outside)) is False)
+    check("fallback: a missing path is not a junction (no OSError)", _is_junction(_PrePath(TMP / "nope")) is False)
+    check(
+        "skipped() under the fallback drops a file behind the link",
+        _mod.skipped(_PrePath(PROJ), "store/test_alpha.py") is True,
+    )
 try:
     link.unlink()  # removes the link, never the target
 except (IsADirectoryError, PermissionError):

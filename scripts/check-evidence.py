@@ -452,33 +452,61 @@ def subagent_transcript(event: dict[str, Any]) -> Path | None:
 
 
 def final_report(path: Path) -> str | None:
-    """The subagent's last message, read from its transcript, for a payload that omits last_assistant_message.
+    """The subagent's last message, read from its transcript: its text and its SubagentHandback `message`, joined.
 
-    Only the LAST assistant message counts (its records share `message.id`): the `message` of a SubagentHandback
-    call in it, else its text. A run that stopped on any other call has no report, and None keeps the hook's
-    fail-open - judging an earlier narration as the report would bounce an agent for words it did not end on.
+    Only the LAST assistant message counts (its records share `message.id`). Both parts are returned because the
+    claims can sit in either: a run ending on its handback call reports through the call's `message`, and the text
+    before it (if any) is what the payload's last_assistant_message carries. A message that ends on any other call
+    (narration followed by a Read, say) is not a report: None keeps the hook's fail-open - judging it would bounce
+    an agent for words it did not end on.
     """
     current: object = None
     text: list[str] = []
     handed: str | None = None
+    ends_on_call = False
     for record in iter_records(path):
         message = record.get("message")
         if record.get("type") != "assistant" or not isinstance(message, dict):
             continue
         message_id = message.get("id") or object()
         if message_id != current:
-            current, text, handed = message_id, [], None
+            current, text, handed, ends_on_call = message_id, [], None, False
         content = message.get("content")
         for item in content if isinstance(content, list) else []:
             if not isinstance(item, dict):
                 continue
             tool_input = item.get("input")
-            if item.get("type") == "tool_use" and item.get("name") == HANDBACK_TOOL and isinstance(tool_input, dict):
-                report = tool_input.get("message")
+            if item.get("type") == "tool_use":
+                is_handback = item.get("name") == HANDBACK_TOOL and isinstance(tool_input, dict)
+                ends_on_call = not is_handback
+                report = tool_input.get("message") if is_handback and isinstance(tool_input, dict) else None
                 handed = report if isinstance(report, str) and report.strip() else handed
             elif item.get("type") == "text" and isinstance(item.get("text"), str) and item["text"].strip():
                 text.append(item["text"])
-    return handed or ("\n".join(text) if text else None)
+                ends_on_call = False
+    if ends_on_call:
+        return None
+    parts = [*text, *([handed] if handed else [])]
+    return "\n".join(parts) if parts else None
+
+
+def subagent_report(payload: Any, transcript: Path | None) -> str | None:
+    """What a SubagentStop is judged on: the payload's last_assistant_message AND the transcript's final report.
+
+    The payload alone misses the claims a run makes through its SubagentHandback call - 2.1.334+ omits the key when
+    the run ends on that call, and when the call follows some text the key carries only that text. Judging both
+    together cannot miss a claim made in either; a duplicate line costs nothing, since decide() reads lines.
+    ledger.py records the same text.
+    """
+    try:
+        report = final_report(transcript) if transcript is not None else None
+    except OSError:
+        report = None
+    if report is None:
+        return payload if isinstance(payload, str) else None
+    if not isinstance(payload, str) or payload.strip() in report:
+        return report
+    return f"{payload}\n{report}"
 
 
 def gather(event: dict[str, Any]) -> tuple[Evidence | None, str]:
@@ -691,13 +719,8 @@ def main() -> int:
         return 0
 
     agent_id = event.get("agent_id")
-    message = event.get("last_assistant_message")
-    if not isinstance(message, str) and isinstance(agent_id, str):
-        transcript = subagent_transcript(event)  # the key is optional: a run ending on a handback call omits it
-        try:
-            message = final_report(transcript) if transcript is not None else None
-        except OSError:
-            message = None
+    transcript = subagent_transcript(event) if isinstance(agent_id, str) else None
+    message = subagent_report(event.get("last_assistant_message"), transcript)  # key omitted on a handback ending
     if not isinstance(agent_id, str) or not isinstance(message, str):
         fields = (("agent_id", agent_id), ("last_assistant_message", message))
         missing = [k for k, v in fields if not isinstance(v, str)]

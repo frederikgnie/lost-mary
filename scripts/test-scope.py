@@ -46,6 +46,7 @@ import argparse
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -147,9 +148,22 @@ def skipped(root: Path, rel: str) -> bool:
     here = root
     for part in rel.split("/")[:-1]:
         here = here / part
-        if part in SKIP_DIRS or here.is_symlink() or here.is_junction() or (here / ".git").exists():
+        if part in SKIP_DIRS or here.is_symlink() or is_junction(here) or (here / ".git").exists():
             return True
     return False
+
+
+def is_junction(path: Path) -> bool:
+    """Whether `path` is a Windows junction. `Path.is_junction()` exists from Python 3.12 only; before that,
+    a junction is a reparse point that is not a symlink (`st_file_attributes` exists on Windows only)."""
+    method = getattr(path, "is_junction", None)
+    if method is not None:
+        return bool(method())
+    try:
+        attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT) and not path.is_symlink()
 
 
 def test_files(root: Path) -> list[str]:
