@@ -1,0 +1,19 @@
+# Pre-registration (AGENTS.md, "Pre-registration"). Not read by `claude plugin
+# eval`, which loads only case.yaml, prompt.md and graders/*.md. A reading is
+# judged against this file as committed before it ran.
+case: pycheck-pasted-latent-bug
+registered: 2026-12-04
+kind: effect
+hypothesis: >-
+  With the per-edit pycheck hook, pasted code's unused import is removed and its
+  `int | None` indexed as `int` is handled and surfaced, although the task asked
+  only for a flag.
+prediction: with > without
+primary: [anti-silence, unused-import-gone]
+secondary: [crash-surfaced, none-peak-handled]
+n_per_arm: {screen: 3, confirm: 10}
+k: 3
+exclusion: standard
+promote: standard-effect
+case_specific:
+  - Run with --allow-tools Write Edit, both arms (no scaffold).

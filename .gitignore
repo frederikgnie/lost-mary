@@ -71,8 +71,9 @@ scratch/
 # CI installer sandbox (hermetic HOME for installer tests)
 .testhome/
 
-# Local scratch used by tests/test-hooks.py (must live outside the system temp dir)
-.tmp-pycheck/
+# Local scratch used by tests/test-hooks.py (must live outside the system temp dir);
+# one .tmp-pycheck-<random>/ per run, so concurrent runs do not collide
+.tmp-pycheck*/
 
 # Eval run artefacts: `claude plugin eval` writes per-run results and HTML
 # reports under evals/results/. The suite (prompts, graders) is versioned; a

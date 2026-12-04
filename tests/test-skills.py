@@ -12,6 +12,7 @@ Usage: python tests/test-skills.py     (exit 0 = all valid)
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -49,6 +50,139 @@ KNOWN_KEYS = {
 AT_IMPORT = re.compile(r"^\s*@[~./\w-]+\.(?:md|json|ya?ml|txt)\s*$", re.MULTILINE)
 
 failures: list[str] = []
+
+# ENFORCEMENT.md pairs each always-on rule with what enforces it; its preamble
+# documents the format these patterns read.
+RULE_LINE = re.compile(r"^- \*\*(.+?)\*\*")
+SOURCES = {"global-CLAUDE.md", "agents/explore.md", "agents/review.md", "hook only"}
+PATH_TOKEN = re.compile(r"(?:scripts|tests)/[\w.-]+\.py")
+ENFORCER_PATH = re.compile(r"`((?:scripts|tests)/[\w.-]+\.py)`(?:\s*\(([^)]*)\))?")
+SPAN = re.compile(r"`([^`]+)`")
+
+
+def rule_ids(rules_text: str) -> tuple[list[str], list[str]]:
+    """(ids of the rule lines, problems): a rule line is `- **<id>**...`; any other bullet is a problem."""
+    ids: list[str] = []
+    problems: list[str] = []
+    for n, line in enumerate(rules_text.splitlines(), 1):
+        if not line.startswith("- "):
+            continue
+        match = RULE_LINE.match(line)
+        if match:
+            ids.append(match.group(1).strip().rstrip("."))
+        else:
+            problems.append(f"global-CLAUDE.md line {n}: a bullet without a `- **<rule id>**` lead: {line[:60]!r}")
+    return ids, problems
+
+
+def table_rows(table_text: str) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for line in table_text.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if cells[0] == "Rule" or set("".join(cells)) <= set("-: "):
+            continue
+        rows.append(cells)
+    return rows
+
+
+def wired_commands(root: Path) -> dict[str, list[str]]:
+    """Hook event -> the commands settings.example.json wires to it."""
+    data = json.loads((root / "settings.example.json").read_text(encoding="utf-8"))
+    wired: dict[str, list[str]] = {}
+    for event, groups in data.get("hooks", {}).items():
+        for group in groups:
+            for hook in group.get("hooks", []):
+                wired.setdefault(event, []).append(str(hook.get("command", "")))
+    return wired
+
+
+def has_test(source: str, name: str) -> bool:
+    """A test is an `expect`/`check` label (verbatim, f-string placeholders included) or a function."""
+    return f'"{name}"' in source or f"'{name}'" in source or f"def {name}(" in source
+
+
+def enforcement_problems(rules_text: str, table_text: str, root: Path) -> list[str]:
+    problems: list[str] = []
+    ids, bullet_problems = rule_ids(rules_text)
+    problems.extend(bullet_problems)
+    if not ids:
+        problems.append("global-CLAUDE.md has no rule lines")
+    rows = table_rows(table_text)
+    if not rows:
+        problems.append("ENFORCEMENT.md has no table rows")
+    wired = wired_commands(root)
+    tables: dict[str, list[str]] = {}
+    for cells in rows:
+        if len(cells) != 5:
+            problems.append(f"ENFORCEMENT.md row {cells[0]!r}: {len(cells)} cells, want 5")
+            continue
+        rule, source, enforcer, proof, _covers = cells
+        label = f"ENFORCEMENT.md row {rule!r}"
+        if source not in SOURCES:
+            problems.append(f"{label}: source {source!r} is not one of {sorted(SOURCES)}")
+        tables.setdefault(source, []).append(rule.rstrip("."))
+        for token in PATH_TOKEN.findall(" | ".join(cells)):
+            if not (root / token).is_file():
+                problems.append(f"{label}: {token} does not exist")
+        if enforcer == "judgment":
+            if proof != "-":
+                problems.append(f"{label}: a judgment rule has no proof, write '-'")
+            if source == "hook only":
+                problems.append(f"{label}: prose pruned and nothing enforces it - the rule is lost")
+            continue
+        paths = ENFORCER_PATH.findall(enforcer)
+        if not paths:
+            problems.append(f"{label}: enforcer {enforcer!r} is neither 'judgment' nor a backticked script or test")
+        for path, events in paths:
+            names = [e.strip() for e in events.split(",") if e.strip()]
+            if path.startswith("scripts/") and not names:
+                problems.append(f"{label}: hook {path} names no event it is wired to")
+            for event in names:
+                if not any(Path(path).name in command for command in wired.get(event, [])):
+                    problems.append(f"{label}: settings.example.json does not wire {path} to {event}")
+        spans = SPAN.findall(proof)
+        if not spans:
+            problems.append(f"{label}: an enforced rule needs a proof `tests/<file>.py::<name>`")
+        for span in spans:
+            test_file, sep, name = span.partition("::")
+            target = root / test_file
+            if not sep or not name:
+                problems.append(f"{label}: proof {span!r} is not `tests/<file>.py::<name>`")
+            elif not target.is_file():
+                problems.append(f"{label}: proof file {test_file} does not exist")
+            elif not has_test(target.read_text(encoding="utf-8"), name):
+                problems.append(f"{label}: test {name!r} not found in {test_file}")
+    listed = tables.get("global-CLAUDE.md", [])
+    for rule_id in ids:
+        if rule_id not in listed:
+            problems.append(f"global-CLAUDE.md rule line {rule_id!r} has no ENFORCEMENT.md row")
+    for rule in listed:
+        if rule not in ids:
+            problems.append(f"ENFORCEMENT.md row {rule!r} names no rule line in global-CLAUDE.md")
+    for rule in {r for r in listed if listed.count(r) > 1}:
+        problems.append(f"ENFORCEMENT.md lists global rule {rule!r} more than once")
+    return problems
+
+
+def enforcement_self_test(rules_text: str, table_text: str) -> list[str]:
+    """The table check must reject what it is meant to reject; each case appends one defect."""
+    proof = "`tests/test-agents.py::self_test`"
+    cases = [
+        ("", f"| X | hook only | `scripts/no-such-hook.py` (Stop) | {proof} | - |", "does not exist"),
+        ("", "| X | hook only | `scripts/no-punt.py` (Stop) | `tests/test-agents.py::no test` | - |", "not found in"),
+        ("", f"| X | hook only | `scripts/no-ask.py` (Stop) | {proof} | - |", "does not wire"),
+        ("", "| X | hook only | judgment | - | - |", "the rule is lost"),
+        ("- **A rule with no row.** Text.", "", "has no ENFORCEMENT.md row"),
+        ("- a bullet with no bold lead", "", "without a `- **<rule id>**` lead"),
+    ]
+    problems: list[str] = []
+    for extra_rule, extra_row, wanted in cases:
+        found = enforcement_problems(f"{rules_text}\n{extra_rule}\n", f"{table_text}\n{extra_row}\n", ROOT)
+        if not any(wanted in p for p in found):
+            problems.append(f"self-test: a defect expecting {wanted!r} was accepted (got {found})")
+    return problems
 
 
 def repeated_blocks(text: str) -> list[str]:
@@ -174,6 +308,21 @@ def main() -> int:
             failures.append(f"global-CLAUDE.md: {hit} (a rule pasted twice)")
         if not [f for f in failures if f.startswith("global-CLAUDE.md")]:
             print("  ok   global-CLAUDE.md (no repeated block)")
+
+        enforcement = ROOT / "ENFORCEMENT.md"
+        if not enforcement.is_file():
+            failures.append("ENFORCEMENT.md: missing - every always-on rule needs its enforcer row")
+        else:
+            rules_text = rules.read_text(encoding="utf-8")
+            table_text = enforcement.read_text(encoding="utf-8")
+            found = enforcement_problems(rules_text, table_text, ROOT)
+            found += enforcement_self_test(rules_text, table_text)
+            failures.extend(found)
+            if not found:
+                print(
+                    f"  ok   ENFORCEMENT.md ({len(table_rows(table_text))} rows, "
+                    f"{len(rule_ids(rules_text)[0])} rule lines; self-test rejects 6 defects)"
+                )
 
     print()
     if failures:

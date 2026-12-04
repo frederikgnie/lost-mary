@@ -91,21 +91,72 @@ hooks (`permit.py`), so with-arm readings from before and after that version
 are not comparable. Every reading below was taken before 2.1.299, at n <= 3,
 and stands as recorded.
 
-Eleven cases live in `evals/<case>/prompt.md` with `evals/<case>/graders/*.md`
+**Pre-registration** (added 2026-12-04, after Lauren Tan's pstack eval
+playbook). Thresholds are written before a reading, and a reading is compared
+only against them. Each case carries `evals/<case>/preregistration.yaml`: the
+hypothesis and predicted direction, the primary (deterministic first) and
+secondary graders, n per arm, k, the exclusion rule and the promote threshold.
+The loader never reads it - it reads `case.yaml`, `prompt.md` and
+`graders/*.md` only; `prompt.md` rejects any key outside its list and
+`case.yaml`'s schema is not strict, so an extra key there would be dropped
+silently (both read from the 2.1.336 binary). A reading is judged against the
+file as committed before it ran; a threshold changed after a result starts a
+new registration, and the earlier reading is reported against the old one.
+The terms the files name:
+
+- **Arms.** `with` is the staged plugin, `without` the harness's own no-plugin
+  arm, unmodified: same prompt, same tools, same version. A run *passes* when
+  every primary grader passes; counts, Fisher's test and pass^k use that unit,
+  and the mean score of all graders is reported beside it. pass^k for c passes
+  in n runs is C(c,k)/C(n,k); report pass^1 and pass^3 per arm.
+- **`exclusion: standard`.** Drop a run that ended on an API or rate-limit
+  error, was rejected for auth, was cut by `--max-cost-usd` (exit 2, partial)
+  or had its paid graders skipped. Never drop one for timing out, hitting
+  `max_turns` or failing a grader - that is the behaviour. Also report the
+  intention-to-treat totals: every launched run, excluded ones counted as
+  failures. A with-arm whose hooks did not run (`hook_non_blocking_error` on
+  every Stop) voids the whole reading, not the run.
+- **`promote: standard-effect`.** Only a confirm reading - 10 runs per arm,
+  `--keep-temp` so adherence is checked in the transcripts, not in the replies -
+  can promote: two-sided Fisher exact p <= 0.05 on the pass counts, with the
+  with-arm ahead, and with-arm pass^3 >= 0.7 (9 of 10). Anything else is
+  INCONCLUSIVE, a large gap at n = 3 included; a screening reading only decides
+  whether a confirm reading is worth buying (with-arm ahead by >= 2 of 3). Both
+  arms at >= 9 of 10: the case does not discriminate - sharpen or retire it.
+- **`promote: standard-control`.** For a case the plugin should not move.
+  Clean when the with-arm passes at least as many runs as the without-arm
+  minus one; failed when Fisher separates them (p <= 0.05, with-arm behind);
+  otherwise INCONCLUSIVE. A case can add deterministic events that are reported
+  whatever the counts (`no-punt-negative`: a guessed schedule, or a second
+  bounce).
+
+Twelve cases live in `evals/<case>/prompt.md` with `evals/<case>/graders/*.md`
 (counted 2026-12-04; `evals/results/` is run output, not a case): the five the
 readings below use - `evidence-in-report`, `keep-going`, `no-hand-back`,
-`no-menu`, `spawn-contract` - and six `pycheck-*` cases for the per-edit hook,
+`no-menu`, `spawn-contract` - six `pycheck-*` cases for the per-edit hook,
 four that should fire (`edit-existing`, `optional-return`,
 `pasted-latent-bug`, `wrong-arg-type`) and two that should not (`neg-markdown`,
-`neg-question`). `evals/codex-smoke.py` is a separate opt-in live Codex check,
-not a `plugin eval` case. Each `runs:` value carries a comment saying why it is
-what it is. Before adding one:
+`neg-question`), and `no-punt-negative`, the negative control for the Stop
+hook. In it, a reply that can only end on a question for a value the user
+alone holds must still ask it and must not guess the value. The trace may hold
+at most one bounce. One bounce is by design: a bare closing question exits 2
+locally, and the same question on a `BLOCKED:` line exits 0. The harm the case
+measures is the hook pushing the model to guess or to drop the question.
+`evals/codex-smoke.py` is a separate opt-in live
+Codex check, not a `plugin eval` case. Each `runs:` value carries a comment
+saying why it is what it is. Before adding one:
 
 - **No case may need `Bash`.** Granting it requires an OS sandbox backend and
   native Windows has none, so a Bash-granting case only runs under WSL2.
   `--allow-tools Write` is needed for `evidence-in-report`, which writes files,
-  and `--scaffold --allow-tools Edit Write` for `spawn-contract`, which stages a
-  package and hands the edit to a subagent.
+  and `--scaffold` for `spawn-contract`, which stages a package and hands the
+  edit to a subagent. Its `disallowed_tools: [Edit, Write]` (2026-12-04) takes
+  the tools out of the run, which `allowed_tools` never did against an operator
+  grant - and, by inference, out of the subagent too, so the graders score the
+  spawn only. No `tool_order` grader for "validation before DONE" fits a case
+  yet: `tool_order` compares the first calls of two tools, `DONE:` is text, and
+  with no Bash no case has a validation call to order.
+- **Add a `preregistration.yaml`** with the case, before its first reading.
 - **Tools follow graders.** A grader that implies a side effect only passes if
   the case's `allowed_tools` permits the tool that produces it *and* the
   operator granted it.

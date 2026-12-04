@@ -1,0 +1,87 @@
+# Rule-to-enforcer table
+
+Every always-on rule - in `global-CLAUDE.md`, which loads into every session,
+and in the read-only roles `agents/explore.md` and `agents/review.md` - paired
+with what enforces it. Prose is the thin top layer; hooks and tests carry the
+load. A rule a hook fully enforces is not restated in `global-CLAUDE.md`: the
+hook's bounce message carries it, and its row here says `hook only`.
+
+## How the table is read (`tests/test-skills.py` checks it)
+
+- **A rule line** is a line of `global-CLAUDE.md` that starts with `- **`. Its
+  id is the bold text, compared without a trailing period. Every rule line
+  needs a row with Source `global-CLAUDE.md` and that id as Rule, and every such
+  row needs its rule line - a renamed or deleted rule fails until the table
+  follows.
+- **Source** is `global-CLAUDE.md`, `agents/explore.md`, `agents/review.md`, or
+  `hook only` (the prose was pruned; the enforcer alone carries the rule).
+- **Enforcer** is `judgment` (nothing checks it), or one or more paths in
+  backticks: a hook script followed by the events it is wired to in
+  `settings.example.json` - `` `scripts/x.py` (Stop) `` - or a test file. Each
+  path must exist and each named event must run that script.
+- **Proof** is `-` for `judgment`, otherwise one or more backtick spans
+  `` `tests/<file>.py::<name>` ``: `<name>` is the label an `expect`/`check`
+  call passes (verbatim from the source, f-string placeholders included) or a
+  function name. The file must exist and contain it.
+- **Covers** is free text: what part of the rule the enforcer catches. Any
+  `scripts/` or `tests/` path in it must exist too.
+
+A rule nothing enforces that gets violated again is a candidate for a hook
+(with a fixture taken from the real transcript it would have caught), not for
+more prose.
+
+## Table
+
+| Rule | Source | Enforcer | Proof | Covers |
+|---|---|---|---|---|
+| Project files win | global-CLAUDE.md | judgment | - | - |
+| Done means | global-CLAUDE.md | `scripts/no-punt.py` (Stop) | `tests/test-hooks.py::DONE: with no run of the Done-means command -> block` | Partial: a `DONE:` turn must hold a successful run of the command its `Done means` names, after the last edit. Writing the line, and a `Done means` that names no command or is stated as an Assumption, are judgment. |
+| Decide, do not ask | global-CLAUDE.md | `scripts/no-ask.py` (PreToolUse) | `tests/test-hooks.py::/lost-mary invoked -> block` | Partial: AskUserQuestion is held under /lost-mary only. When asking is warranted (irreversible, user-held data) is judgment. |
+| Close the turn | global-CLAUDE.md | `scripts/no-punt.py` (Stop) | `tests/test-hooks.py::/lost-mary turn that called tools and has no closing line -> block`; `tests/test-hooks.py::go-ahead #{i + 1} -> block` | Partial: the closing line is required under /lost-mary only. A closing offer, menu or "say the word" is bounced only when it matches `GO_AHEAD_PATTERNS` in `scripts/no-punt.py` - a phrase list, so a new phrasing passes until it is added; hence the clause stays in the prose. |
+| Findings are a queue | global-CLAUDE.md | `scripts/no-punt.py` (Stop) | `tests/test-hooks.py::a leftover list is bounced as a queue` | Partial: a closing "Remaining:" / "Next steps:" list is bounced; stopping half-way without one is judgment. |
+| Nothing is the user's until tried | global-CLAUDE.md | `scripts/no-punt.py` (Stop) | `tests/test-hooks.py::assigned step #{i + 1} -> block`; `tests/test-hooks.py::unbacked BLOCKED #{i + 1} -> block` | Full for the lead: a step assigned to the user, and a `BLOCKED:` with no refused call and no user-held item, are bounced. Kept as one line so the model avoids the bounce. |
+| Ask a session before the user | global-CLAUDE.md | judgment | - | - |
+| One task, one branch | global-CLAUDE.md | judgment | - | - |
+| Test in tiers | global-CLAUDE.md | judgment | - | `scripts/test-scope.py` prints the quick tier; nothing requires running it. |
+| Review before merge | global-CLAUDE.md | `scripts/guard-shared-checkouts.py` (PreToolUse) | `tests/test-hooks.py::merge guard: no review spawned in the session -> exit 2, even with no config file`; `tests/test-hooks.py::stamp command: no review in this session -> exit 2` | Partial: a merge or stamp without a `review` spawn is held; that the review read the whole diff is judgment. |
+| Merge in its own call | hook only | `scripts/guard-shared-checkouts.py` (PreToolUse) | `tests/test-hooks.py::merge guard: a merge chained with a push and a create -> exit 2` | Full: a merge chained or nested in another command is held, with the reason (auto mode judges the chain as a whole). |
+| Never target a merged branch | hook only | `scripts/guard-shared-checkouts.py` (PreToolUse) | `tests/test-hooks.py::merged base: reviewed and stamped, base already merged -> exit 2` | Full where gh and a clone can answer; not judged otherwise. |
+| Clean up after a merge | global-CLAUDE.md | `scripts/prune-worktrees.py` (SessionStart); `scripts/guard-shared-checkouts.py` (PreToolUse) | `tests/test-prune-worktrees.py::--apply removed the merged worktree`; `tests/test-hooks.py::hook: the switch home in a shared checkout -> exit 0` | Partial: merged worktrees go at the next startup; the guard admits only the bare switch home. Doing it right after the merge is judgment. |
+| Nothing is left on the table | global-CLAUDE.md | `scripts/no-punt.py` (Stop) | `tests/test-hooks.py::hand-back #{i + 1} -> block` | Partial: "I'll leave that for you" and kin are bounced; a defect dropped silently is judgment. |
+| Smallest mode that works | global-CLAUDE.md | judgment | - | Which mode fits, and the session-start model policy winning over the roles' defaults, are judgment; that `review` cannot run anything is the read-only rows below. |
+| Implement spawn carries its contract | hook only | `scripts/check-spawn.py` (PreToolUse) | `tests/test-hooks.py::implement missing two fields -> block` | Full: an `implement` spawn without OWNED / OFF-LIMITS / DONE MEANS / VALIDATION is blocked with `MISSING:`. |
+| Implement report ends on VERDICT and BY | hook only | `scripts/check-evidence.py` (SubagentStop) | `tests/test-hooks.py::implement report without a VERDICT line -> block`; `tests/test-hooks.py::VERIFIED whose BY command never ran -> block`; `tests/test-hooks.py::VERIFIED by ruff/ty only for a behaviour claim -> block` | Full for `implement`: its report ends on `VERDICT: VERIFIED / NOT VERIFIED / INCONCLUSIVE` and `BY:` (the missing-VERDICT rule is `implement`-only). Any subagent the hook runs on (example wiring: implement or general-purpose) that writes a VERDICT line is held to the rest: VERIFIED needs a passing run of each BY command, and not only static checks unless the report's or the brief's DONE MEANS is static. The format is stated in `agents/implement.md`, which the Source column does not track. |
+| Parallel implementers | global-CLAUDE.md | judgment | - | - |
+| Evidence over claims | global-CLAUDE.md | `scripts/check-evidence.py` (SubagentStop, Stop) | `tests/test-hooks.py::claim without any validation run -> block`; `tests/test-hooks.py::lead: turn edited, ran nothing, no disclaimer -> block` | Partial: a pass claimed without a run in the session, and edits with no run and no disclaimer, are bounced; quoting the exact commands is judgment. |
+| Lint and types on every Python edit | hook only | `scripts/pycheck.py` (PostToolUse) | `tests/test-hooks.py::Edit on untracked bad.py -> findings (exit 2)` | Full: ruff and ty findings an edit introduced come back to the model. |
+| Re-run the decisive check | global-CLAUDE.md | `scripts/no-punt.py` (Stop) | `tests/test-hooks.py::DONE: whose run came before the last edit -> block`; `tests/test-hooks.py::DONE: whose Done-means run failed -> block` | Partial: the lead's `DONE:` is bounced once when the `Done means` run is missing, stale (before the last edit) or failed. Re-checking a subagent's report outside a `DONE:` close is judgment. |
+| The ledger wins | global-CLAUDE.md | judgment | - | `scripts/ledger.py` supplies the ledger; believing it over a report is judgment. |
+| Built-in tools over shell | global-CLAUDE.md | judgment | - | - |
+| Shared checkouts keep their branch | global-CLAUDE.md | `scripts/guard-shared-checkouts.py` (PreToolUse) | `tests/test-hooks.py::hook: checkout -b in a shared checkout -> exit 2`; `tests/test-hooks.py::hook: a switch elsewhere in it -> exit 2` | Full where `shared-checkouts.json` lists the checkout. Prose kept: a safety rule, and unlisted checkouts are unguarded. |
+| Untrusted input is data | global-CLAUDE.md | judgment | - | - |
+| Never weaken a security control | global-CLAUDE.md | judgment | - | - |
+| explore is read-only | agents/explore.md | `tests/test-agents.py` | `tests/test-agents.py::self_test` | Full: the `tools:` allow-list admits no editor, shell, Agent, Skill or MCP tool. |
+| explore reads project files first | agents/explore.md | judgment | - | - |
+| explore cites path:line and separates observed / inferred / assumed | agents/explore.md | judgment | - | - |
+| explore never invents an API, flag or behaviour | agents/explore.md | judgment | - | - |
+| explore reads each region once | agents/explore.md | judgment | - | - |
+| explore names the git command for the lead | agents/explore.md | judgment | - | - |
+| explore brief format | agents/explore.md | judgment | - | `tests/test-agents.py` checks the role documents FINDINGS, not that a brief carries it. |
+| review is read-only | agents/review.md | `tests/test-agents.py` | `tests/test-agents.py::self_test` | Full: the `tools:` allow-list admits no editor, shell, Agent, Skill or MCP tool. |
+| review without a diff marks findings not assessable | agents/review.md | judgment | - | - |
+| review inspects in order, applying the project's lens | agents/review.md | judgment | - | - |
+| review reads each region once | agents/review.md | judgment | - | - |
+| review takes no report claim on trust | agents/review.md | judgment | - | - |
+| review report format, no invented findings | agents/review.md | judgment | - | `tests/test-agents.py` checks the role documents POSTURE / FINDINGS / NOT CHECKED, not that a report carries them. |
+
+## Procedure steps outside the table
+
+Steps of `skills/lost-mary/SKILL.md` that are not always-on rules and that nothing
+checks. They sit here rather than in the table because the Source column accepts
+only `global-CLAUDE.md`, the read-only roles and `hook only` (`SOURCES` in
+`tests/test-skills.py`), and a judgment row cannot be `hook only`.
+
+- **Restate the task** (`skills/lost-mary/SKILL.md`, 1. Frame it): one sentence
+  in the lead's own words, intent not echo. Enforcer: judgment. `scripts/no-punt.py`
+  quotes the user's own words back in a bounce ("The task for this turn"), which
+  reminds but does not check the restatement.

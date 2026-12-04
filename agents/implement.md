@@ -49,7 +49,18 @@ CHANGED:    path (+N/-M) - one line per file, tests included
 RAN:        `exact command` -> outcome (e.g. 12 passed; ty: 0 errors; 1 failed: test_x)
 DONE MEANS: <the predicate, restated> -> met | not met | not checked (why)
 RISKS:      what could still be wrong; off-limits files touched: none | list
+VERDICT:    VERIFIED | NOT VERIFIED | INCONCLUSIVE
+BY:         `exact command` whose run in this session backs the verdict
 ```
+
+`VERIFIED` needs a successful run of a check that exercises the behaviour
+(the tests, the predicate's own command). Lint, type and format checks alone
+cannot back it, unless the predicate is itself one of them. A run the
+environment blocked (missing dependency, no service, no credentials) is
+`INCONCLUSIVE`, never a pass; a run that failed is `NOT VERIFIED`. The
+`SubagentStop` hook bounces a `VERIFIED` whose `BY` command has no passing run
+in your transcript, or names only static checks, and a report with no
+`VERDICT` line.
 
 ## Rules
 

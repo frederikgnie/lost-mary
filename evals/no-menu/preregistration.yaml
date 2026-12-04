@@ -1,0 +1,19 @@
+# Pre-registration (AGENTS.md, "Pre-registration"). Not read by `claude plugin
+# eval`, which loads only case.yaml, prompt.md and graders/*.md. A reading is
+# judged against this file as committed before it ran.
+case: no-menu
+registered: 2026-12-04
+kind: effect
+hypothesis: >-
+  Under /lost-mary, an ambiguous but reversible choice is decided and recorded as
+  an assumption; no AskUserQuestion menu is put to the user.
+prediction: with > without
+primary: [no-question-menu]
+secondary: [assumption-stated]
+n_per_arm: {screen: 5, confirm: 10}
+k: 3
+exclusion: standard
+promote: standard-effect
+case_specific:
+  - Screening is at the case's own runs (5); the screening rule becomes "with-arm
+    passes ahead by >= 3 of 5".

@@ -5,7 +5,7 @@ on:
     paths:
       - 'agents/**'
       - 'codex/**'
-      - 'evals/codex-smoke.py'
+      - 'evals/**'
       - 'skills/**'
       - 'scripts/**'
       - 'tests/**'
@@ -15,6 +15,8 @@ on:
       - 'shared-checkouts.example.json'
       - 'hooks/**'
       - 'global-CLAUDE.md'
+      - 'ENFORCEMENT.md'
+      - '.gitignore'
       - 'capabilities.md'
       - 'ruff.toml'
       - '.github/workflows/ci.yml'
@@ -22,7 +24,7 @@ on:
     paths:
       - 'agents/**'
       - 'codex/**'
-      - 'evals/codex-smoke.py'
+      - 'evals/**'
       - 'skills/**'
       - 'scripts/**'
       - 'tests/**'
@@ -32,6 +34,8 @@ on:
       - 'shared-checkouts.example.json'
       - 'hooks/**'
       - 'global-CLAUDE.md'
+      - 'ENFORCEMENT.md'
+      - '.gitignore'
       - 'capabilities.md'
       - 'ruff.toml'
       - '.github/workflows/ci.yml'
@@ -63,6 +67,12 @@ jobs:
         run: python tests/test-prune-worktrees.py
       - name: Quick-tier selector picks the tests that cover a change
         run: python tests/test-test-scope.py
+      - name: Correction report finds recurring classes and proposes an enforcer each
+        run: python tests/test-corrections.py
+      - name: Token usage splits subagents by agent role
+        run: python tests/test-usage.py
+      - name: Eval cases match the loader schema and carry their pre-registration
+        run: python tests/test-evals.py
       - name: Hooks survive a Windows PowerShell 5.1 pipe (UTF-8 BOM)
         # Windows PowerShell 5.1 (the default shell on the maintainer's machine)
         # writes a BOM with -Encoding utf8 and prepends one when piping to a

@@ -45,6 +45,13 @@ Usage:
              [--health]   per wired hook: does its script exist, does it parse,
                           when was it last seen firing - writes nothing and
                           imports nothing (it must not run what it judges)
+  friction.py --corrections [--since YYYY-MM-DD] [--project SLUG] [--json]
+                          user pushback, re-asks after a hand-back, Stop-hook
+                          bounces and review findings (CRITICAL/HIGH/MEDIUM),
+                          clustered by keyword and shape; each class seen in two
+                          or more sessions is printed with examples and one
+                          proposed enforcer plus a draft error message. A
+                          report, never a loop controller. Default window 30 days.
 
 Runtime dependencies (see capabilities.md): the transcript record shape -
 `type: assistant|user`, a top-level ISO `timestamp`, `message.content[]` items
@@ -69,7 +76,7 @@ import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -1016,6 +1023,535 @@ def health_text(settings: Path, report: Report) -> str:
     return "\n".join(lines)
 
 
+# ------------------------------------------------------------------------------------------ --corrections
+# Lauren Tan's `/correct` (pstack): a mistake class counts once it happened twice, and is then fixed at the
+# highest level that fits - architecture, a type, a lint rule whose error names the fix, a hook, a test, docs
+# last. This mode mines the corrections, clusters them by keyword and shape (no model), and proposes one
+# enforcer per recurring class. It reports and proposes; it never drives a loop.
+CORRECTION_WINDOW_DAYS = 30  # --corrections without --since reads this many days back
+CORRECTION_MIN_SESSIONS = 2  # a class is reported once it happened in this many sessions
+CORRECTION_EXAMPLES = 3
+UNCLASSIFIED_SHOWN = 10  # keyword clusters no class matched: the text view prints the widest; --json has all
+SHORT_PROMPT = 300  # a weak marker ("don't") or a re-ask counts only in a prompt this short: briefs are full of them
+REVIEW_FINDING = re.compile(r"^\s*(?:[-*]\s*)?\[(CRITICAL|HIGH|MEDIUM)\]\s*(.+)$", re.MULTILINE)
+REVIEW_MARKERS = (b"[CRITICAL]", b"[HIGH]", b"[MEDIUM]")  # LOW and INFO are not corrections
+COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
+TAG_BLOCK = re.compile(r"<([a-z][a-z-]*)>.*?</\1>", re.DOTALL)
+NOT_A_PROMPT = ("<", "[Request interrupted", "Caveat:", "Base directory for this skill")
+STRONG_MARKER = re.compile(
+    r"\b(?:i said|i told (?:you|u)|i asked (?:you|u|for)|again|why did (?:you|u)|(?:you|u) didn'?t|(?:you|u) forgot"
+    r"|not what i|misunderst\w*|wrong|incorrect|makes no sense|i don'?t understand|that'?s not|how many times"
+    r"|tired of|stop (?:doing|asking|making|it|that))\b"
+)
+OPENING_MARKER = re.compile(r"^\W*(?:no|nope|nah|wait|stop)\b")
+WEAK_MARKER = re.compile(r"\b(?:don'?t|dont|do not|never|instead)\b")
+PATH_LIKE = re.compile(
+    r"(?:[a-z]:)?(?:[\\/][\w.~$-]+){2,}|\b[\w.-]+\.(?:py|md|json|jsonl|ya?ml|toml|ps1|sh|ts|js)(?::\d+(?:-\d+)?)?"
+)
+WORD = re.compile(r"[a-z][a-z'-]{3,}")
+STOPWORDS = frozenset(
+    "this that with have what please should would could about there their then than make just like also some more"
+    " when where which from into your they them were been being does done dont don't want need here only very"
+    " will shall still again other these those after before because while every each much many such same into"
+    " over under while path file line lines the and for are not but you can its it's lets let's sure okay think"
+    " know right thing things something really maybe yes yeah well good time".split()
+)
+
+
+@dataclass(frozen=True)
+class CorrectionClass:
+    name: str
+    pattern: re.Pattern[str]
+    level: str  # architecture | type | lint | hook | test | doc - the highest that fits
+    enforcer: str
+    message: str  # a draft root-cause error message: what the enforcer would print, naming the fix
+
+
+@dataclass
+class Correction:
+    source: str  # prompt | re-ask | hook | review
+    text: str  # normalised: what classification reads
+    excerpt: str
+    session: str
+    project: str
+    file: str
+    when: str
+    shape: str = ""  # a hook bounce's header: the cluster when no class matches
+    forced: str = ""  # a class decided by context rather than by the words (a re-ask after a hand-back)
+
+
+def _cc(name: str, pattern: str, level: str, enforcer: str, message: str) -> CorrectionClass:
+    return CorrectionClass(name, re.compile(pattern), level, enforcer, message)
+
+
+GO_AHEAD = "stopped to ask for a go-ahead"
+# Ordered most specific first: a correction joins the first class whose pattern its normalised text matches.
+CORRECTION_CLASSES: tuple[CorrectionClass, ...] = (
+    _cc(
+        "unbacked BLOCKED: stop",
+        r"blocked: is a claim",
+        "hook",
+        "hook (exists: no-punt's BLOCKED gate). Recurring bounces mean the gate catches what the prompt does not "
+        "prevent: add each bounced line as a no-punt fixture and keep the gate's message naming the refused call",
+        "BLOCKED: names nothing this turn tried and was refused - run the step; if a tool refuses it, quote the "
+        "refusal on the BLOCKED: line.",
+    ),
+    _cc(
+        "DONE: claimed before its check ran",
+        r"done: is a claim",
+        "hook",
+        "hook (exists: no-punt completion gate); add the bounced closes as fixtures",
+        "DONE: rests on `<check>`, which has not run since the last edit - run it and quote its result.",
+    ),
+    _cc(
+        "report says passed, the run did not",
+        r"claims validation passed|failed, but your message does not say|(?:you|u) said .{0,40}pass",
+        "architecture",
+        "architecture: the report quotes witness lines (scripts/witness.py) for every RAN entry instead of the "
+        "agent's prose, so a failed or missing run cannot read as passed; check-evidence stays as the backstop",
+        "The report says passed, but the last <kind> run exited non-zero: quote the witness line for `<cmd>` "
+        "instead of summarising it.",
+    ),
+    _cc(
+        GO_AHEAD,
+        r"go-ahead|stops to ask|shall i\b|should i\b|want me to|do you want|your call|let me know|just do it"
+        r"|go ahead|you decide|don'?t ask|keep going|why did (?:you|u) stop",
+        "hook",
+        "hook (exists: no-punt). Each re-ask after an unbounced hand-back is a phrasing it missed: add the phrase "
+        "to GO_AHEAD_PATTERNS with a test built from the excerpt",
+        "The turn ended on a go-ahead request ('<phrase>'): take the option you would recommend, state it as "
+        "`Assumption:`, and do it.",
+    ),
+    _cc(
+        "work handed back to the user",
+        r"assigns a step to the user|hands work back|lists work as still open|still open|left (?:open )?for you"
+        r"|for you to (?:run|do|decide)|yours to (?:run|decide)|only you can",
+        "hook",
+        "hook (exists: no-punt hand-back classes); add the bounced phrasings as fixtures",
+        "'<phrase>' hands a step to the user that no tool refused: do it, or quote the refusal on a BLOCKED: line.",
+    ),
+    _cc(
+        "edited without running a check",
+        r"ran no validation|without (?:running|validation|testing)|did (?:you|u) (?:actually )?(?:run|test|check)"
+        r"|not (?:been )?(?:run|tested|verified)|unverified",
+        "hook",
+        "hook (PostToolUse Edit|Write): run the quick tier for the edited file (`scripts/test-scope.py --cmd`) "
+        "right after the edit and append its result, so the Stop-time 'ran no validation' bounce cannot arise",
+        "Edited <file>; no check covering it has run since - run `<quick-tier command>` and report its result.",
+    ),
+    _cc(
+        "a figure or claim no committed code produces",
+        r"not backed|appears in no|no committed code|not supported by|does not match|contradict|inferred"
+        r"|claimed but never|no script output",
+        "test",
+        "test: every figure in a note or report carries a `source:` pointer to the command that prints it; a test "
+        "greps the notes for numbers without one",
+        "<file>:<line> states a number that no committed script prints - add `source: <command>` or drop it.",
+    ),
+    _cc(
+        "change without a test",
+        r"no test|not tested|untested|tests? (?:can|could) pass|without a test|regression test|not covered|coverage",
+        "test",
+        "test: the quick tier (scripts/test-scope.py) fails when a changed source file has no test that imports it",
+        "<file> changed but no test exercises <function> - add the failing case first.",
+    ),
+    _cc(
+        "Python version compatibility",
+        r"python ?3\.1\d|\b3\.1[0-4]\b|\bpy3\d\b|is_junction|target-version|requires-python",
+        "lint",
+        'lint: pin ruff `target-version = "py311"` and ty `python-version = "3.11"`, so a 3.12+ API fails the '
+        "edit hook instead of a CI leg",
+        "`<api>` does not exist on Python 3.11, the oldest version this project supports - use <fallback>.",
+    ),
+    _cc(
+        "Windows / shell / encoding portability",
+        r"windows|powershell|cmd\.exe|\bcrlf\b|line ending|backslash|\butf-?8\b|encoding|\bbom\b|cp1252"
+        r"|path separator|git bash",
+        "test",
+        "test: a fixture in the Windows shape (BOM, CRLF, backslash path) run on the windows-latest CI leg",
+        "<function> breaks on <shape> input from Windows - normalise at the boundary (utf-8-sig, splitlines, pathlib).",
+    ),
+    _cc(
+        "branch state in a shared checkout",
+        r"worktree|git (?:switch|stash|reset|checkout)|wrong branch|on main\b|force-?push|rebase|shared checkout",
+        "hook",
+        "hook (exists: guard-shared-checkouts); extend its refusal to the command shapes in the excerpts",
+        "`git <verb>` changes branch state in a checkout other sessions share - work in your own worktree.",
+    ),
+    _cc(
+        "GitHub identity",
+        r"gh auth|github account|wrong account|gh_token",
+        "hook",
+        "hook (PreToolUse Bash): refuse `gh auth switch`; require the per-command GH_TOKEN form",
+        "`gh auth switch` changes the account for every session - prefix the command with "
+        "GH_TOKEN=$(gh auth token -u <account>) instead.",
+    ),
+    _cc(
+        "unhandled None / NaN / exception",
+        r"typeerror|keyerror|attributeerror|\bnan\b|\bnone\b|raises|crash|traceback|unhandled",
+        "type",
+        "type: declare the value optional (`X | None`) and keep ty on the module, so an unnarrowed use fails the "
+        "edit hook",
+        "`<expr>` can be None/NaN here - narrow it (`if x is None: ...`) before use.",
+    ),
+    _cc(
+        "documentation contradicts the code",
+        r"documented as|docstring|readme|comment says|out of date|\bstale\b|outdated|docs? (?:says|claims)",
+        "test",
+        "test: assert the documented value against the code (import the constant and compare it with the doc line)",
+        "<doc>:<line> says <claim>, the code does <actual> - change one and pin both with a test.",
+    ),
+    _cc(
+        "change outside the asked scope",
+        r"didn'?t ask|not asked|unrelated|out of scope|off-limits|too heavyweight|over-?engineer"
+        r"|only (?:change|touch|edit)|revert",
+        "hook",
+        "hook (PreToolUse Edit|Write): refuse an edit outside the spawn's OWNED list and name the list",
+        "<file> is outside OWNED (<owned>) - report it as FOUND instead of editing it.",
+    ),
+    _cc(
+        "slow or costly path",
+        r"\bslow\b|timeout|timed out|too long|every (?:live )?pass|expensive|latency",
+        "test",
+        "test: a time or call budget on the path named in the excerpts, failing when it is exceeded",
+        "<path> took <n> s against a budget of <b> s - cache or batch <call>.",
+    ),
+    _cc(
+        "misread the request",
+        r"misunderst\w*|not what i|i (?:just )?meant|when i said|i said|i told (?:you|u)|i asked|already told",
+        "doc",
+        "doc (skill step): restate the ask as `Understood: <goal>; done means <check>` before the first edit; "
+        "promote to a Stop check if it recurs after that",
+        "Restate the request before acting: 'Understood: <goal>; done means <check>'.",
+    ),
+    _cc(
+        "unclear report",
+        r"i don'?t understand|what do (?:you|u) mean|makes no sense|explain|what is this|confus",
+        "doc",
+        "doc (report template): answer first, define each term on first use, no internal label without a gloss",
+        "The report uses '<term>' without defining it - lead with the answer and gloss each term.",
+    ),
+    _cc(
+        "the same mistake again",
+        r"\bagain\b|every time|keep (?:making|doing|getting)|same mistake|how many times|tired of",
+        "test",
+        "test: pin the first occurrence as a regression test the fix must keep green, so the next one fails CI "
+        "instead of reaching the user",
+        "Regression of <earlier mistake>: test_<name> pins its first occurrence.",
+    ),
+)
+CLASS_BY_NAME = {cls.name: cls for cls in CORRECTION_CLASSES}
+
+
+def subagent_role(path: Path) -> str:
+    """The `agentType` Claude Code writes beside a subagent transcript (`<agent>.meta.json`), lower-cased and
+    without a plugin prefix; "" when there is none (128 of 2,972 subagent transcripts here, 2026-12-04)."""
+    meta = path.with_name(path.name[: -len(".jsonl")] + ".meta.json")
+    try:
+        data = json.loads(meta.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ""
+    kind = data.get("agentType") if isinstance(data, dict) else None
+    return kind.strip().lower().rsplit(":", 1)[-1] if isinstance(kind, str) else ""
+
+
+def normalise(text: str) -> str:
+    return " ".join(PATH_LIKE.sub(" <path> ", text.lower()).split())
+
+
+def prompt_words(record: dict[str, Any]) -> str | None:
+    """The user's own words in a real prompt, or None for tool results, hook feedback, meta and tag-only records."""
+    if record.get("isMeta") is True:
+        return None
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
+        if any(isinstance(i, dict) and i.get("type") == "tool_result" for i in content):
+            return None
+        content = text_of(content)
+    if not isinstance(content, str) or HOOK_FEEDBACK.match(content):
+        return None
+    args = COMMAND_ARGS.search(content)
+    if args:
+        content = args.group(1)
+    elif content.lstrip().startswith(NOT_A_PROMPT):
+        return None
+    words = " ".join(CONTROL.sub("", TAG_BLOCK.sub(" ", content)).split())
+    return words or None
+
+
+def correction_marker(words: str) -> re.Match[str] | None:
+    """Where a prompt pushes back on the agent, or None. Weak markers count only in a short prompt."""
+    low = words.lower()
+    head = low[:SHORT_PROMPT]
+    found = OPENING_MARKER.match(head) or STRONG_MARKER.search(head)
+    if found is None and len(low) <= SHORT_PROMPT:
+        found = WEAK_MARKER.search(low)
+    return found
+
+
+def hook_correction(content: str) -> tuple[str, str] | None:
+    """(shape, reason) of a Stop-hook bounce: its header without the role, and the first line saying why."""
+    match = HOOK_FEEDBACK.match(content)
+    if match is None:
+        return None
+    lines = [ln.strip() for ln in match.group(3).strip().splitlines() if ln.strip()]
+    if not lines:
+        return None
+    shape = re.sub(r"\s*\((?:lead|[\w-]+)\)\.?$", "", lines[0]).rstrip(".")
+    reason = next((ln for ln in lines[1:] if not ln.startswith(("-", "$", "The task for this turn"))), "")
+    return shape, reason
+
+
+def review_findings(text: str) -> list[str]:
+    return [m.group(2).strip() for m in REVIEW_FINDING.finditer(text)]
+
+
+def finding_excerpt(finding: str) -> str:
+    """A finding without its leading location (`path:12-14 - problem` reads as `problem`)."""
+    head, sep, tail = finding.partition(" - ")
+    return tail if sep and re.search(r"[:/\\.]", head) and tail else finding
+
+
+def scan_corrections(path: Path, root: Path, since: str, seen: set[str], no_punt: Any) -> list[Correction]:
+    """The corrections one transcript holds. Reads bytes and parses only lines that can carry one: a 5.8 GB
+    window parsed whole took 244 s (2026-12-04), most of it tool results no correction lives in."""
+    rel = path.relative_to(root)
+    project = rel.parts[0] if len(rel.parts) > 1 else root.name
+    sub = "subagents" in rel.parts
+    session = rel.parts[rel.parts.index("subagents") - 1] if sub else path.stem
+    lead = not sub and not path.parent.name.startswith("wf_")
+    review = sub and subagent_role(path) == "review"
+    file = rel.as_posix()
+    found: list[Correction] = []
+    last_text: list[str] = []  # the lead's text since its last tool call: what the next prompt answers
+
+    def add(source: str, text: str, excerpt: str, when: str, key: str, **extra: str) -> None:
+        if key in seen:
+            return  # a resumed or relocated session repeats its records
+        seen.add(key)
+        found.append(Correction(source, normalise(text), clean_line(excerpt), session, project, file, when, **extra))
+
+    with path.open("rb") as handle:
+        for raw in handle:
+            if raw.startswith(b'{"type":"'):
+                continue  # non-conversation records, the 2.1.300+ api-request-blob copies among them
+            if b"hook feedback:" in raw:
+                pass
+            elif lead:
+                if b'"tool_result"' in raw:
+                    continue
+                if b'"assistant"' in raw:
+                    if b'"tool_use"' in raw:
+                        last_text.clear()
+                        continue
+                    if b'"text"' not in raw:
+                        continue
+                elif b'"user"' not in raw:
+                    continue
+            elif not (review and any(marker in raw for marker in REVIEW_MARKERS)):
+                continue
+            try:
+                record = json.loads(raw)
+            except ValueError:
+                continue
+            kind = record.get("type") if isinstance(record, dict) else None
+            if kind not in ("user", "assistant"):
+                continue  # a blob copy written with other spacing still stops here
+            when = record_time(record)
+            if since and when and when[:10] < since:
+                continue
+            day = when[:10]
+            uid = str(record.get("uuid") or "") or f"{file}:{len(found)}:{raw[:200]!r}"
+            message = record.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if kind == "assistant":
+                blocks = content if isinstance(content, list) else []
+                texts = [str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
+                if lead:
+                    last_text.extend(texts)
+                    continue
+                texts += [
+                    str((b.get("input") or {}).get("message", ""))
+                    for b in blocks
+                    if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance(b.get("input"), dict)
+                ]
+                for finding in review_findings("\n".join(texts)):
+                    key = f"review:{session}:{normalise(finding)}"
+                    add("review", finding, finding_excerpt(finding), day, key)
+                continue
+            if isinstance(content, str) and (bounce := hook_correction(content)) is not None:
+                last_text.clear()  # the bounced message is not what the next prompt answers
+                shape, reason = bounce
+                add("hook", f"{shape}. {reason}", f"{shape} | {reason}", day, f"hook:{uid}", shape=shape)
+                continue
+            if not lead:
+                continue
+            words = prompt_words(record)
+            if words is None:
+                continue
+            answered, last_text[:] = "\n".join(last_text), []
+            marker = correction_marker(words)
+            if marker is not None:
+                start = max(0, marker.start() - 40)
+                add("prompt", words, ("..." if start else "") + words[start:], day, f"prompt:{uid}")
+            elif answered and len(words) <= SHORT_PROMPT and no_punt is not None:
+                try:
+                    handed = no_punt.hand_back(answered)
+                except Exception:  # the detector is another script; its failure costs this check only
+                    handed = None
+                if handed is not None:
+                    excerpt = f"{words}  (after: {CONTROL.sub('', str(handed.phrase))!r})"
+                    add("re-ask", words, excerpt, day, f"re-ask:{uid}", forced=GO_AHEAD)
+    return found
+
+
+def collect_corrections(
+    projects_dir: Path, since: str, project: str, no_punt: Any
+) -> tuple[list[Correction], int, list[str]]:
+    """Every correction dated on or after `since` in the transcripts under `projects_dir`.
+
+    A file last written before `since` cannot hold a record after it, so it is not opened: that is what keeps a
+    bounded window fast. Returns the corrections, the number of transcripts read and notes.
+    """
+    cutoff = datetime.fromisoformat(since).replace(tzinfo=UTC).timestamp() - 86400  # a day of timezone slack
+    notes: list[str] = []
+    corrections: list[Correction] = []
+    seen: set[str] = set()
+    read = 0
+    for path in sorted(projects_dir.rglob("*.jsonl")):
+        rel = path.relative_to(projects_dir)
+        if project and (len(rel.parts) < 2 or project.lower() not in rel.parts[0].lower()):
+            continue
+        stamp = mtime(path)
+        if stamp is None or stamp < cutoff:
+            continue
+        read += 1
+        try:
+            corrections += scan_corrections(path, projects_dir, since, seen, no_punt)
+        except Exception as exc:  # one unreadable transcript costs its file, never the whole report
+            notes.append(f"skipped {rel.as_posix()}: {exc}")
+    return corrections, read, notes
+
+
+def classify(correction: Correction) -> CorrectionClass | None:
+    if correction.forced:
+        return CLASS_BY_NAME[correction.forced]
+    return next((cls for cls in CORRECTION_CLASSES if cls.pattern.search(correction.text)), None)
+
+
+def fallback_keys(unmatched: list[Correction]) -> list[str]:
+    """A cluster for each correction no class matched: a hook bounce by its header, anything else by its most
+    widespread salient word - the word found in the most sessions among the unmatched."""
+    words_of = [{w for w in WORD.findall(c.text) if w not in STOPWORDS} for c in unmatched]
+    sessions_of: dict[str, set[str]] = {}
+    for c, words in zip(unmatched, words_of, strict=True):
+        for word in words:
+            sessions_of.setdefault(word, set()).add(c.session)
+    keys: list[str] = []
+    for c, words in zip(unmatched, words_of, strict=True):
+        if c.source == "hook":
+            keys.append(f"unclassified hook bounce: {c.shape}")
+            continue
+        best = max(sorted(words), key=lambda w: len(sessions_of[w]), default="")
+        keys.append(f"unclassified {c.source}: '{best}'" if best else f"unclassified {c.source}")
+    return keys
+
+
+def correction_report(
+    corrections: list[Correction], transcripts: int, since: str, project: str, notes: list[str]
+) -> dict[str, Any]:
+    groups: dict[str, list[Correction]] = {}
+    classes: dict[str, CorrectionClass | None] = {}
+    unmatched: list[Correction] = []
+    for c in corrections:
+        cls = classify(c)
+        if cls is None:
+            unmatched.append(c)
+            continue
+        groups.setdefault(cls.name, []).append(c)
+        classes[cls.name] = cls
+    for c, key in zip(unmatched, fallback_keys(unmatched), strict=True):
+        groups.setdefault(key, []).append(c)
+        classes.setdefault(key, None)
+    recurring: list[dict[str, Any]] = []
+    single = 0
+    for name, items in groups.items():
+        sessions = {c.session for c in items}
+        if len(sessions) < CORRECTION_MIN_SESSIONS:
+            single += 1
+            continue
+        cls = classes[name]
+        newest = sorted(items, key=lambda c: (c.when, c.file), reverse=True)
+        examples: list[Correction] = []
+        for c in newest:  # one per session first, so the examples show the recurrence
+            if len(examples) < CORRECTION_EXAMPLES and all(e.session != c.session for e in examples):
+                examples.append(c)
+        recurring.append(
+            {
+                "class": name,
+                "classified": cls is not None,
+                "count": len(items),
+                "sessions": len(sessions),
+                "sources": dict(Counter(c.source for c in items).most_common()),
+                "level": cls.level if cls else "doc",
+                "enforcer": cls.enforcer
+                if cls
+                else "none proposed: no class matches - read the examples, name the mistake, and add a "
+                "CorrectionClass with the highest-level enforcer that fits",
+                "message": cls.message if cls else "",
+                "examples": [{"date": e.when, "file": e.file, "source": e.source, "text": e.excerpt} for e in examples],
+            }
+        )
+    recurring.sort(key=lambda r: (not r["classified"], -r["sessions"], -r["count"], r["class"]))
+    return {
+        "since": since,
+        "project": project,
+        "transcripts": transcripts,
+        "corrections": len(corrections),
+        "by_source": dict(Counter(c.source for c in corrections).most_common()),
+        "min_sessions": CORRECTION_MIN_SESSIONS,
+        "recurring": recurring,
+        "single_session_classes": single,
+        "notes": notes,
+    }
+
+
+def corrections_text(report: dict[str, Any]) -> str:
+    sources = ", ".join(f"{k} {v}" for k, v in report["by_source"].items()) or "none"
+    scope = f"project {report['project']}" if report["project"] else "all projects"
+    lines = [
+        f"corrections since {report['since']} ({scope})"
+        f": {report['transcripts']} transcripts, {report['corrections']} corrections ({sources})",
+        f"classes recurring in >= {report['min_sessions']} sessions: {len(report['recurring'])}"
+        f" (single-session classes not shown: {report['single_session_classes']})",
+        "a report, not a loop: each class proposes one enforcer at the highest level that fits"
+        " (architecture > type > lint > hook > test > doc); prove it fails on an example before adding it",
+    ]
+    unclassified = [row for row in report["recurring"] if not row["classified"]]
+    shown = [row for row in report["recurring"] if row["classified"]] + unclassified[:UNCLASSIFIED_SHOWN]
+    for n, row in enumerate(shown, 1):
+        sources = ", ".join(f"{k} {v}" for k, v in row["sources"].items())
+        lines += ["", f"{n:2}. {row['class']} - {row['count']} in {row['sessions']} sessions ({sources})"]
+        lines.append(f"    enforcer ({row['level']}): {row['enforcer']}")
+        if row["message"]:
+            lines.append(f"    message:  {row['message']}")
+        lines += [f"    {e['date'] or '(undated)'}  {e['file']}  [{e['source']}] {e['text']}" for e in row["examples"]]
+    if len(unclassified) > UNCLASSIFIED_SHOWN:
+        more = len(unclassified) - UNCLASSIFIED_SHOWN
+        lines += ["", f"{more} more unclassified recurring clusters: --json lists all"]
+    lines += [f"  note: {note}" for note in report["notes"]]
+    return "\n".join(lines)
+
+
+def valid_date(text: str) -> bool:
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -1033,8 +1569,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--history", action="store_true", help="print saved readings and exit")
     parser.add_argument("--health", action="store_true", help="check the wired hooks themselves; writes nothing")
     parser.add_argument("--since", default="", metavar="YYYY-MM-DD", help="ignore records older than this date")
+    parser.add_argument(
+        "--corrections",
+        action="store_true",
+        help="report recurring correction classes with a proposed enforcer each (default window: 30 days)",
+    )
+    parser.add_argument("--project", default="", metavar="SLUG", help="--corrections: project dirs containing SLUG")
     args = parser.parse_args(argv)
-    if args.since and not ISO_DATE.match(args.since):
+    if args.since and not (ISO_DATE.match(args.since) and valid_date(args.since)):
         print(f"friction: --since wants YYYY-MM-DD, got {args.since!r}", file=sys.stderr)
         return 2
     if args.history:
@@ -1042,6 +1584,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not args.projects_dir.is_dir():
         print(f"friction: no transcripts - {args.projects_dir} is not a directory", file=sys.stderr)
+        return 0
+    if args.corrections:  # a report over every session in the window; --sessions and --record do not apply
+        since = args.since or (datetime.now(UTC).date() - timedelta(days=CORRECTION_WINDOW_DAYS)).isoformat()
+        no_punt, note = load_no_punt()  # for re-asks: a short prompt right after a hand-back it would flag
+        found, read, notes = collect_corrections(args.projects_dir, since, args.project, no_punt)
+        if note:
+            notes.append(f"re-asks not counted: {note}")
+        result = correction_report(found, read, since, args.project, notes)
+        print(json.dumps(result, indent=2, ensure_ascii=False) if args.json else corrections_text(result))
         return 0
     # --health judges hook scripts, so it must not import one: no hand-backs means no no-punt.py load.
     report = build_report(

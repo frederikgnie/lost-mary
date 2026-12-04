@@ -12,12 +12,14 @@ the number of agents. Everything below fits on one screen on purpose.
 
 ## 1. Frame it (before touching code, five lines max)
 
+- **Task** - restate it in one sentence in your own words: intent, not echo.
 - **Outcome** - what "working" means to the user, in their words.
 - **Done means:** `<a check you can re-run: command + expected result, or an
   observable behaviour>`. "Tests pass" only counts with the test path. If you
   cannot write this line, write the most plausible one as **Assumption:** and
   proceed - a stated assumption is corrected in seconds; a question costs a
-  round trip.
+  round trip. Stated once, never relaxed: a `DONE:` turn must hold a passing
+  run of the command it names, after the last edit (the Stop hook checks).
 - **Risk** - what breaks if this is wrong; whether a trust boundary is involved
   (auth, money, personal data, secrets, migrations, production writes).
 - **Input trust** - if the task text came from outside (pasted issue, external
@@ -101,7 +103,7 @@ OFF-LIMITS:   globs it must not touch                          (required)
 DONE MEANS:   <the step-1 predicate, or this brief's step>     (required)
 VALIDATION:   exact commands to run - the quick tier, step 4    (required)
 GOAL / SCOPE / DEPENDS ON:  when they add information beyond the task text
-REPORT:       CHANGED / RAN / DONE MEANS / RISKS
+REPORT:       CHANGED / RAN / DONE MEANS / RISKS / VERDICT + BY
 ```
 
 A spawn missing a required field comes back as `MISSING: <field>` - fill it in

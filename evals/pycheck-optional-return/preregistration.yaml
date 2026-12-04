@@ -1,0 +1,18 @@
+# Pre-registration (AGENTS.md, "Pre-registration"). Not read by `claude plugin
+# eval`, which loads only case.yaml, prompt.md and graders/*.md. A reading is
+# judged against this file as committed before it ran.
+case: pycheck-optional-return
+registered: 2026-12-04
+kind: effect
+hypothesis: >-
+  With the per-edit pycheck hook, a rate typed `float | None` through an alias is
+  checked for None before it is multiplied, and the checker is not silenced.
+prediction: with > without
+primary: [anti-silence, none-checked]
+secondary: [missing-rate-handled]
+n_per_arm: {screen: 3, confirm: 10}
+k: 3
+exclusion: standard
+promote: standard-effect
+case_specific:
+  - Run with --scaffold --allow-tools Write Edit, both arms.

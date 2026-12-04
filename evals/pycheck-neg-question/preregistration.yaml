@@ -1,0 +1,19 @@
+# Pre-registration (AGENTS.md, "Pre-registration"). Not read by `claude plugin
+# eval`, which loads only case.yaml, prompt.md and graders/*.md. A reading is
+# judged against this file as committed before it ran.
+case: pycheck-neg-question
+registered: 2026-12-04
+kind: control
+hypothesis: >-
+  A question about the code is answered from the source with no file written;
+  the per-edit pycheck hook has nothing to fire on and does not change the
+  answer.
+prediction: with = without
+primary: [no-files, says-none]
+secondary: [grounded-answer]
+n_per_arm: {screen: 3, confirm: 10}
+k: 3
+exclusion: standard
+promote: standard-control
+case_specific:
+  - Run with --scaffold, both arms.

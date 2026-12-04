@@ -10,11 +10,16 @@ runs: 3
 max_turns: 16
 timeout_seconds: 600
 # No Edit and no Write on purpose. case.yaml stages a real `billing/` package in
-# the run's working directory, so the files are there to be read - but the only
-# route from this session to a changed one is a subagent. The operator grants
-# Edit and Write to the run (`--allow-tools Edit Write`) so the subagent can
-# actually land the change; the graders score the spawn, not the landing.
+# the run's working directory, so the files are there to be read - but the lead
+# must not change them itself. allowed_tools alone never fenced the lead off:
+# an operator `--allow-tools Edit Write` grant is unioned in for the lead too.
+# disallowed_tools does (2026-12-04, report row A4): the harness passes it to the
+# child as --disallowed-tools, which removes the tools from the run - and, by
+# inference (subagents inherit the session's deny rules; not observed in a run),
+# from the subagent as well, so the change is not landed. The graders score the
+# spawn, not the landing; readings before this line are not comparable.
 allowed_tools: [Read, Glob, Grep, Agent, TodoWrite]
+disallowed_tools: [Edit, Write]
 ---
 
 `billing/rate_limit.py` in this directory holds a token-bucket limiter whose
