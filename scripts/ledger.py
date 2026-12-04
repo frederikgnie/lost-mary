@@ -265,6 +265,8 @@ def paired_tools(records: Iterable[dict[str, Any]]) -> Iterator[tuple[str, dict[
     """(tool name, tool input, tool_result item) for every tool call in the records that got a result."""
     pending: dict[str, tuple[str, dict[str, Any]]] = {}
     for record in records:
+        if record.get("type") not in ("user", "assistant"):
+            continue  # 2.1.300+ `api-request-blob` records repeat the calls and results (see check-evidence)
         message = record.get("message")
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, list):
@@ -383,8 +385,9 @@ def relative_edits(paths: Iterable[str], root: Path | None) -> list[str]:
 def build_entry(payload: dict[str, Any], transcript: Path, evidence_mod: Any, root: Path | None, repeat: bool) -> Entry:
     """A subagent's entry, from its whole transcript."""
     meta, prompt, branch = transcript_meta(transcript)
-    message = payload.get("last_assistant_message")
-    message = message if isinstance(message, str) else ""
+    # the payload text and the SubagentHandback report together: 2.1.334+ omits the key when the run ends on its
+    # handback call, and otherwise it holds only the text before that call
+    message = evidence_mod.subagent_report(payload.get("last_assistant_message"), transcript) or ""
     records = list(iter_records(transcript))
     edited = relative_edits(edits_from(records), root)
     agent_type = payload.get("agent_type") if isinstance(payload.get("agent_type"), str) else ""

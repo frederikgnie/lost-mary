@@ -20,12 +20,16 @@ else `main`, else `master`; the diff runs from its merge-base with HEAD.
 From the changed `.py` files, the pytest targets are:
   * a changed test file (`test_*.py` or `*_test.py`) that still exists;
   * for a changed module `<stem>.py` (not `__init__`, not `conftest`), every
-    file in the repo named `test_<stem>.py` or `<stem>_test.py`;
+    file in the repo named `test_<stem>.py` or `<stem>_test.py`, and every
+    test file that imports it by dotted name (`src/` dropped): `pkg.sub.mod`
+    anywhere, or `from pkg.sub import ..., mod`, parenthesised lists included;
   * for a changed `conftest.py`, every test file in its directory and below.
-Never searched and never counted as a change: anything under .git, .venv, venv,
-node_modules, __pycache__, .tox, build or dist, or under a directory holding
-its own `.git` entry (a nested repository or a linked worktree) other than the
-root.
+Test files are listed by git (`ls-files`: tracked plus untracked-not-ignored),
+never by walking the tree, so gitignored files are never searched. Never
+searched and never counted as a change: anything under .git, .venv, venv,
+node_modules, __pycache__, .tox, build or dist, under a symlink or a Windows
+junction, or under a directory holding its own `.git` entry (a nested
+repository or a linked worktree) other than the root.
 
 Output: one repo-relative POSIX path per line, sorted and unique; `--cmd`
 prints a single `pytest <targets...>` line instead.
@@ -40,7 +44,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shlex
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -134,23 +140,43 @@ def is_test(name: str) -> bool:
 
 
 def skipped(root: Path, rel: str) -> bool:
-    """Whether a repo-relative path lies under a skipped directory or a nested repository/worktree."""
+    """Whether a repo-relative path lies under a skipped directory, a nested repository/worktree, or a link.
+
+    A link is a symlink or a Windows junction: git cannot track a path through one, but Git for Windows lists the
+    untracked files behind a junction that is not ignored (measured 2026-12-04), so they must be dropped here.
+    """
     here = root
     for part in rel.split("/")[:-1]:
         here = here / part
-        if part in SKIP_DIRS or (here / ".git").exists():
+        if part in SKIP_DIRS or here.is_symlink() or is_junction(here) or (here / ".git").exists():
             return True
     return False
 
 
+def is_junction(path: Path) -> bool:
+    """Whether `path` is a Windows junction. `Path.is_junction()` exists from Python 3.12 only; before that,
+    a junction is a reparse point that is not a symlink (`st_file_attributes` exists on Windows only)."""
+    method = getattr(path, "is_junction", None)
+    if method is not None:
+        return bool(method())
+    try:
+        attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT) and not path.is_symlink()
+
+
 def test_files(root: Path) -> list[str]:
-    """Every test file in the repo outside the skipped directories, repo-relative POSIX."""
-    found: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        here = Path(dirpath)
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not (here / d / ".git").exists()]
-        found.extend((here / f).relative_to(root).as_posix() for f in filenames if is_test(f))
-    return found
+    """Every test file in the repo outside the skipped directories, repo-relative POSIX, sorted.
+
+    Listed by git (tracked plus untracked-not-ignored), never by walking the tree: a walk followed Windows
+    junctions (gitignored data dirs into the real stores) and ran for minutes in a worktree (2026-12-04).
+    A tracked file deleted from the working tree is dropped; a nested repository is listed as one directory.
+    """
+    out = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+    return sorted(
+        {p for p in split_z(out) if is_test(p.rsplit("/", 1)[-1]) and not skipped(root, p) and (root / p).is_file()}
+    )
 
 
 def select(root: Path, changed: set[str]) -> tuple[list[str], list[str]]:
@@ -163,6 +189,7 @@ def select(root: Path, changed: set[str]) -> tuple[list[str], list[str]]:
     for t in tests:
         by_name.setdefault(t.rsplit("/", 1)[-1], []).append(t)
     targets: set[str] = set()
+    contents: dict[str, str] | None = None  # read once, only when a module change needs it
     for rel in py:
         name = rel.rsplit("/", 1)[-1]
         stem = name.removesuffix(".py")
@@ -175,7 +202,36 @@ def select(root: Path, changed: set[str]) -> tuple[list[str], list[str]]:
         elif stem != "__init__":
             for candidate in (f"test_{stem}.py", f"{stem}_test.py"):
                 targets.update(by_name.get(candidate, []))
+            pattern = import_pattern(rel)
+            if pattern is not None:
+                if contents is None:
+                    contents = {t: read_text(root / t) for t in tests}
+                targets.update(t for t, text in contents.items() if pattern.search(text))
     return py, sorted(targets)
+
+
+def import_pattern(rel: str) -> re.Pattern[str] | None:
+    """A regex matching a file that imports the module at `rel` by dotted name, or None for a top-level module.
+
+    `pkg.sub.mod` anywhere (import, from-import, patch strings), or `from pkg.sub import ..., mod, ...` including a
+    parenthesised list across lines. Name matching alone missed a test importing `owf.actuals.derived` (2026-12-04).
+    """
+    parts = rel.removesuffix(".py").split("/")
+    if parts[0] == "src":
+        parts = parts[1:]
+    if len(parts) < 2 or not all(p.isidentifier() for p in parts):
+        return None
+    dotted, parent, stem = ".".join(parts), ".".join(parts[:-1]), parts[-1]
+    from_import = rf"\bfrom\s+{re.escape(parent)}\s+import\s+(?:\([^)]*|[^\n]*)\b{re.escape(stem)}\b"
+    return re.compile(rf"\b{re.escape(dotted)}\b|{from_import}")
+
+
+def read_text(path: Path) -> str:
+    """The file's text, or "" when it cannot be read (vanished, locked, a directory)."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

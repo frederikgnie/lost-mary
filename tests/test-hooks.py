@@ -445,6 +445,82 @@ rc, err = run_hook(EVIDENCE, stop_event(p, a, CLAIM))
 expect("claim contradicted by a failed run -> block", rc, BLOCK, err)
 expect_true("  ... reason quotes the failing command", "pytest tests -q" in err, err)
 
+# 2.1.334+: a run that ends on its SubagentHandback call has no closing text, and the SubagentStop payload
+# then OMITS last_assistant_message (55 stops failed open with "payload lacks" on 2026-12-03/04, 2.1.334-335).
+# The report is the call's `message`, read from the transcript.
+HANDBACK = assistant(tool_use("toolu_handback", "SubagentHandback", {"message": CLAIM}))
+
+
+def no_message(parent: Path, agent_id: str) -> dict[str, object]:
+    event = stop_event(parent, agent_id, "")
+    del event["last_assistant_message"]
+    return event
+
+
+p, a = make_session([*edit("src/x.py"), HANDBACK])
+rc, err = run_hook(EVIDENCE, no_message(p, a))
+expect("no last_assistant_message: the handback report is judged (claim, no run -> block)", rc, BLOCK, err)
+expect_true("  ... for the missing run, not for the payload", "no test/typecheck/lint command" in err, err)
+p, a = make_session([*edit("src/x.py"), *bash("pytest tests -q", "12 passed in 0.4s"), HANDBACK])
+rc, err = run_hook(EVIDENCE, no_message(p, a))
+expect("no last_assistant_message: handback report backed by a run -> allow", rc, ALLOW, err)
+expect_true("  ... silently", "payload lacks" not in err, err)
+p, a = make_session([*edit("src/x.py"), assistant(tool_use("toolu_rd", "Read", {"file_path": "x"}))])
+rc, err = run_hook(EVIDENCE, no_message(p, a))
+expect("no last_assistant_message and no report (stopped on another call) -> fail open", rc, ALLOW, err)
+expect_true("  ... and says so", "payload lacks ['last_assistant_message']" in err, err)
+# A run whose last message is some text AND the handback call: the payload carries only that text, so the
+# handback report is judged with it - the claims live in the call (PR #46 review, finding 2).
+SHORT = "Handing back."
+HANDBACK_CALL = tool_use("toolu_hb1", "SubagentHandback", {"message": CLAIM})
+p, a = make_session([*edit("src/x.py"), assistant({"type": "text", "text": SHORT}, HANDBACK_CALL)])
+rc, err = run_hook(EVIDENCE, stop_event(p, a, SHORT))
+expect("short payload text + handback claim, no run -> block", rc, BLOCK, err)
+expect_true("  ... for the handback's claim, not for silence", "no test/typecheck/lint command" in err, err)
+HONEST = "CHANGED: src/x.py\nRAN: `pytest tests -q` -> 1 failed: test_x\nDONE MEANS: not met"
+p, a = make_session(
+    [
+        *edit("src/x.py"),
+        *bash("pytest tests -q", "Exit code 1\n1 failed, 11 passed", ok=False),
+        assistant({"type": "text", "text": SHORT}, tool_use("toolu_hb2", "SubagentHandback", {"message": HONEST})),
+    ]
+)
+rc, err = run_hook(EVIDENCE, stop_event(p, a, SHORT))
+expect("short payload text + handback that reports the failed run -> allow", rc, ALLOW, err)
+# A last message of narration followed by a non-handback call is not a report (finding 3): fail open.
+p, a = make_session(
+    [
+        *edit("src/x.py"),
+        assistant({"type": "text", "text": "tests pass; reading x"}, tool_use("toolu_rd2", "Read", {"file_path": "x"})),
+    ]
+)
+rc, err = run_hook(EVIDENCE, no_message(p, a))
+expect("no last_assistant_message, last message = text + Read call -> fail open", rc, ALLOW, err)
+expect_true("  ... and says so", "payload lacks ['last_assistant_message']" in err, err)
+# 2.1.300+ transcripts carry `api-request-blob` records: copies of each request's messages, tool blocks
+# included. A run that appears only there is not one this agent's own records show.
+blob_uid = "toolu_blobonly"
+p, a = make_session(
+    [
+        *edit("src/x.py"),
+        {
+            "type": "api-request-blob",
+            "hash": "h1",
+            "message": {"role": "assistant", "content": [tool_use(blob_uid, "Bash", {"command": "pytest -q"})]},
+        },
+        {
+            "type": "api-request-blob",
+            "hash": "h2",
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": blob_uid, "content": "3 passed", "is_error": False}],
+            },
+        },
+    ]
+)
+rc, err = run_hook(EVIDENCE, stop_event(p, a, CLAIM))
+expect("a run present only in an api-request-blob record is not evidence -> block", rc, BLOCK, err)
+
 p, a = make_session(
     [*edit("src/x.py"), *bash(EU_PYTEST, "FAILED tests/test_a.py::test_x\n1 failed, 11 passed in 2.1s")]
 )
@@ -2796,6 +2872,31 @@ t_done = kg_transcript(
 )
 rc, err = guard_merge("gh pr merge 30 --squash", t_done)
 expect("merge guard: the review was spent on a silent merge that went through -> exit 2", rc, BLOCK, err)
+# 2.1.300+: a later `api-request-blob` copies the earlier call with no cwd and no timestamp, and an
+# `api-request-shape` record describes the tools. Read as a call, the copy had no directory, so it named "another
+# PR" and spent the review the retry of the same PR rests on. Both the json.dumps shape and the compact one Claude
+# Code writes (whose type opens the line) are only metadata.
+copied: dict[str, object] = {"type": "tool_use", "id": "t-m29", "name": "Bash", "input": {"command": MERGE}}
+blob_m29: dict[str, object] = {
+    "type": "api-request-blob",
+    "sessionId": "s",
+    "hash": "h29",
+    "message": {"role": "assistant", "content": [copied]},
+}
+shape: dict[str, object] = {
+    "type": "api-request-shape",
+    "sessionId": "s",
+    "tools": [{"name": "Bash", "description": "gh pr merge ..."}],
+}
+retry = [kg_prompt("ship it"), kg_bash(MERGE, "t-m29"), kg_review()]
+t_blob = kg_transcript("merge-blob-copy.jsonl", [*retry, blob_m29, shape])
+rc, err = guard_merge(MERGE, t_blob)
+expect("merge guard: an api-request-blob copy of the earlier call does not spend the review -> exit 0", rc, ALLOW, err)
+t_blob.write_text(
+    t_blob.read_text(encoding="utf-8").replace('{"type": "api-request-', '{"type":"api-request-'), encoding="utf-8"
+)
+rc, err = guard_merge(MERGE, t_blob)
+expect("merge guard: the same with the line opening on its type, as written -> exit 0", rc, ALLOW, err)
 NOT_SPENT = [
     (
         "held by this hook",
@@ -4697,6 +4798,186 @@ expect_true(
     out,
 )
 
+
+# From 2.1.317 (first seen 2026-11-04) a transcript names an exec-form hook `command hook N` - its 1-based
+# position among the event's command hooks in settings.json, across matcher groups - or `command hook` when
+# the event has only one (fingerprinted 2026-12-04, 2.1.335, against each hook's own output). 2.1.300+ files
+# also carry `api-request-blob` copies of the calls and results, and timed-out hooks as `hook_cancelled`.
+def exec_hook(name: str, *args: str) -> dict[str, object]:
+    return {"type": "command", "command": "py", "args": [str(HEALTH / "scripts" / name), *args]}
+
+
+place_settings = HEALTH / "settings-placeholder.json"
+place_settings.write_text(
+    json.dumps(
+        {
+            "hooks": {
+                "Stop": [{"hooks": [exec_hook("good-hook.py"), exec_hook("ledger.py", "record")]}],
+                "PostToolUse": [
+                    {"matcher": "Agent", "hooks": [exec_hook("ledger.py", "attach")]},
+                    {"matcher": "Edit|Write", "hooks": [exec_hook("pycheck.py", "--hook")]},
+                ],
+                "SubagentStart": [{"hooks": [exec_hook("quiet-context.py")]}],
+            }
+        }
+    ),
+    encoding="utf-8",
+)
+PLACE_PROJ = HEALTH / "placeholder-projects" / "c--repo-p"
+PLACE_PROJ.mkdir(parents=True)
+REFUSAL_TEXT = "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Blocked."
+(PLACE_PROJ / "s1.jsonl").write_text(
+    jsonl(
+        [
+            {
+                "type": "user",
+                "uuid": "fb-place",
+                "timestamp": "2026-12-04T10:00:00.000Z",
+                "message": {"role": "user", "content": f"Stop hook feedback:\n[command hook 1]: {PUNT_TEXT}"},
+            },
+            {
+                "type": "attachment",
+                "timestamp": "2026-12-04T10:01:00.000Z",
+                "attachment": {
+                    "type": "hook_blocking_error",
+                    "hookName": "PostToolUse:Edit",
+                    "hookEvent": "PostToolUse",
+                    "blockingError": {"blockingError": "[command hook 2]: pycheck: 1 new", "command": "command hook 2"},
+                },
+            },
+            {
+                "type": "attachment",
+                "timestamp": "2026-12-04T10:02:00.000Z",
+                "attachment": {
+                    "type": "hook_success",
+                    "hookName": "SubagentStart",
+                    "hookEvent": "SubagentStart",
+                    "command": "command hook",
+                    "exitCode": 0,
+                    "stdout": "{}",
+                    "stderr": "",
+                },
+            },
+            {
+                "type": "attachment",
+                "timestamp": "2026-12-04T10:03:00.000Z",
+                "attachment": {
+                    "type": "hook_cancelled",
+                    "hookName": "Stop",
+                    "hookEvent": "Stop",
+                    "command": "command hook 2",
+                    "timedOut": True,
+                    "timeoutMs": 10000,
+                },
+            },
+            *refused("r-place", "git push"),
+            {
+                "type": "api-request-blob",
+                "hash": "h5",
+                "message": {"role": "assistant", "content": [tool_use("r-place", "Bash", {"command": "git push"})]},
+            },
+            {
+                "type": "api-request-blob",
+                "hash": "h6",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": "r-place", "content": REFUSAL_TEXT, "is_error": True}
+                    ],
+                },
+            },
+        ]
+    ),
+    encoding="utf-8",
+)
+place_args = ["--projects-dir", str(HEALTH / "placeholder-projects"), "--settings", str(place_settings)]
+proc = subprocess.run([sys.executable, str(FRICTION), *place_args, "--json"], capture_output=True)
+data = json.loads(proc.stdout.decode("utf-8"))
+seen_hooks = data["hooks_seen"]
+POS = " (by position)"  # a placeholder is mapped by position, and the identity says so (PR #46 review, finding 4)
+expect_true(
+    "placeholder `command hook N` is credited to the N-th wired hook of its event (Stop 1 = good-hook.py)",
+    seen_hooks.get(f"good-hook.py{POS}", {}).get("blocks") == 1
+    and seen_hooks[f"good-hook.py{POS}"]["events"] == ["Stop"],
+    str(seen_hooks),
+)
+expect_true(
+    "... counted across matcher groups (PostToolUse 2 = pycheck.py --hook)",
+    seen_hooks.get(f"pycheck.py --hook{POS}", {}).get("blocks") == 1,
+    str(seen_hooks),
+)
+expect_true(
+    "... and a bare `command hook` is the event's only one (SubagentStart = quiet-context.py)",
+    seen_hooks.get(f"quiet-context.py{POS}", {}).get("fires") == 1
+    and not any(k.startswith("command hook") for k in seen_hooks),
+    str(seen_hooks),
+)
+expect_true(
+    "... and never under the bare name, which a real command match would earn",
+    not {"good-hook.py", "pycheck.py --hook", "quiet-context.py", "ledger.py record"} & set(seen_hooks),
+    str(seen_hooks),
+)
+expect_true(
+    "a hook_cancelled that timed out is a fail-open notice of the hook it names",
+    seen_hooks.get(f"ledger.py record{POS}", {}).get("notices") == 1
+    and any("timed out after 10000 ms" in k for k in data["hook_notices"]),
+    str(seen_hooks) + str(data["hook_notices"]),
+)
+expect_true("an api-request-blob copy of a refused call is not a second refusal", data["refusals"] == 1, str(data))
+proc = subprocess.run([sys.executable, str(FRICTION), *place_args, "--health"], capture_output=True, env=health_env)
+out = proc.stdout.decode("utf-8", "replace")
+expect_true(
+    "--health credits a placeholder-named firing to the wired hook, marked as found by position",
+    any("good-hook.py" in ln and "last fired 2026-12-04 by position" in ln for ln in out.splitlines()),
+    out,
+)
+# A project with its own hooks on the event shifts the count: the raw placeholder is kept, never a guess.
+OWN_HOOKS = HEALTH / "own-hooks-repo"
+(OWN_HOOKS / ".claude").mkdir(parents=True)
+(OWN_HOOKS / ".claude" / "settings.json").write_text(
+    json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}), encoding="utf-8"
+)
+OWN_PROJ = HEALTH / "own-hooks-projects" / "c--repo-o"
+OWN_PROJ.mkdir(parents=True)
+(OWN_PROJ / "s1.jsonl").write_text(
+    jsonl(
+        [
+            {
+                "type": "user",
+                "uuid": "fb-own",
+                "cwd": str(OWN_HOOKS),
+                "timestamp": "2026-12-04T11:00:00.000Z",
+                "message": {"role": "user", "content": f"Stop hook feedback:\n[command hook 1]: {PUNT_TEXT}"},
+            },
+            {
+                "type": "attachment",
+                "cwd": str(OWN_HOOKS),
+                "timestamp": "2026-12-04T11:01:00.000Z",
+                "attachment": {
+                    "type": "hook_blocking_error",
+                    "hookName": "PostToolUse:Edit",
+                    "hookEvent": "PostToolUse",
+                    "blockingError": {"blockingError": "[command hook 2]: pycheck: 1 new", "command": "command hook 2"},
+                },
+            },
+        ]
+    ),
+    encoding="utf-8",
+)
+own_args = ["--projects-dir", str(HEALTH / "own-hooks-projects"), "--settings", str(place_settings), "--json"]
+proc = subprocess.run([sys.executable, str(FRICTION), *own_args], capture_output=True)
+own_seen = json.loads(proc.stdout.decode("utf-8"))["hooks_seen"]
+expect_true(
+    "project settings hook the event: `command hook 1` stays `Stop command hook 1`, not good-hook.py",
+    "Stop command hook 1" in own_seen and not any(k.startswith("good-hook.py") for k in own_seen),
+    str(own_seen),
+)
+expect_true(
+    "... while an event the project does not hook is still mapped (by position)",
+    f"pycheck.py --hook{POS}" in own_seen,
+    str(own_seen),
+)
+
 # The Windows example's model-policy hook replaced `cat ... || true`: it must print the file when present and
 # print nothing, exit 0, when it is absent or unreadable - a SessionStart hook that errors is noise every session.
 win_example = json.loads((ROOT / "settings.example.windows.json").read_text(encoding="utf-8"))
@@ -4805,6 +5086,21 @@ expect(
     "usage.py exits 0 over a malformed line and a record without usage", proc.returncode, ALLOW, proc.stderr.decode()
 )
 expect_true("the report ends with the fable share", "fable share" in u_out and "claude-fable-5-1" in u_out, u_out)
+expect_true("no caveat when no subagent record predates 2.1.307", "caveat" not in u_out, u_out)
+# Before 2.1.307 (2026-10-21) subagent transcripts could record placeholder usage for streamed responses.
+old_sub = usage_record("m4", "claude-opus-5", 5, 5, "2026-09-16T10:00:00.000Z") | {"version": "2.1.304"}
+(US / "s1" / "subagents" / "agent-a2.jsonl").write_text(jsonl([old_sub]), encoding="utf-8")
+proc = subprocess.run(
+    [sys.executable, str(USAGE), "--root", str(US.parent), "--since", "2026-09-10"], capture_output=True
+)
+u_out = proc.stdout.decode("utf-8", "replace")
+expect_true(
+    "subagent messages written before 2.1.307 are counted in a visible undercount caveat",
+    "caveat: 1 subagent message(s) were written before Claude Code 2.1.307" in u_out,
+    u_out,
+)
+help_out = subprocess.run([sys.executable, str(USAGE), "--help"], capture_output=True).stdout.decode("utf-8")
+expect_true("--help carries the caveat", "may UNDERCOUNT" in help_out, help_out)
 
 # ---------------------------------------------------------------------------- ledger
 print()
@@ -4901,6 +5197,54 @@ expect_true(
     text,
 )
 expect_true("no NOTE when the report names every edited file", "NOTE:" not in text, text)
+
+# A run ending on its handback call: the payload omits last_assistant_message (2.1.334+), the report is read
+# from the call, and an `api-request-blob` copy of the calls (2.1.300+) adds nothing.
+hb_uid = "toolu_hb_edit"
+p_hb, a_hb = make_session(
+    [
+        prose("Fix y"),
+        assistant(tool_use(hb_uid, "Edit", {"file_path": Y, "old_string": "a", "new_string": "b"})),
+        result(hb_uid, "ok"),
+        {
+            "type": "api-request-blob",
+            "hash": "h3",
+            "message": {
+                "role": "assistant",
+                "content": [tool_use("toolu_blob_edit", "Edit", {"file_path": str(REPO / "src" / "blob.py")})],
+            },
+        },
+        {
+            "type": "api-request-blob",
+            "hash": "h4",
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_blob_edit"}]},
+        },
+        assistant(tool_use("toolu_hb", "SubagentHandback", {"message": "CHANGED: src/y.py\nDONE MEANS: met"})),
+    ]
+)
+hb_event = stop_event(p_hb, a_hb, "", cwd=str(REPO))
+del hb_event["last_assistant_message"]
+rc, err = run_hook(LEDGERPY, hb_event, "record", env=LENV)
+text = "\n".join(f.read_text(encoding="utf-8") for f in entries() if a_hb[:12] in f.name)
+expect_true("no last_assistant_message: claimed comes from the handback call", "CHANGED: src/y.py" in text, text + err)
+expect_true("an edit present only in an api-request-blob record is not an edit", "blob.py" not in text, text)
+# Short text before the handback call: the payload carries only that text; claimed holds the handback report too.
+p_hs, a_hs = make_session(
+    [
+        prose("Fix z"),
+        *edit(str(REPO / "src" / "z.py")),
+        assistant(
+            {"type": "text", "text": "Handing back."},
+            tool_use("toolu_hs", "SubagentHandback", {"message": "CHANGED: src/z.py\nDONE MEANS: met"}),
+        ),
+    ]
+)
+rc, err = run_hook(LEDGERPY, stop_event(p_hs, a_hs, "Handing back.", cwd=str(REPO)), "record", env=LENV)
+text = "\n".join(f.read_text(encoding="utf-8") for f in entries() if a_hs[:12] in f.name)
+expect_true(
+    "short payload text + handback: claimed comes from the handback call", "CHANGED: src/z.py" in text, text + err
+)
+expect_true("  ... and the report names the edit (no NOTE)", "NOTE:" not in text, text)
 
 # A path that tries to forge a second entry is flattened to one line.
 forged = (
@@ -5710,6 +6054,13 @@ def rp_result(uid: str, when: str, body: str, error: bool) -> dict[str, object]:
             rp_result("m2", "2026-09-25T10:10:05Z", "", False),
             rp_call("m3", "2026-09-25T10:20:00Z", "Bash", {"command": "git push && gh pr merge 8 --squash"}),
             rp_result("m3", "2026-09-25T10:20:05Z", "", False),
+            # 2.1.300+: the next request's api-request-blob repeats the call - no timestamp, no cwd. Read as a
+            # call it blanked `when`, which dropped the merge out of the --since table and the --detail list.
+            {
+                "type": "api-request-blob",
+                "hash": "h7",
+                "message": rp_call("m3", "", "Bash", {"command": "git push && gh pr merge 8 --squash"})["message"],
+            },
         ]
     ),
     encoding="utf-8",
@@ -5746,6 +6097,12 @@ RC.mkdir(parents=True)
             rp_call("c1", "2026-09-25T10:00:00Z", "Bash", {"command": "git switch main"}) | {"cwd": GS_SHARED},
             rp_call("c2", "2026-09-25T10:01:00Z", "Bash", {"command": "git status"}) | {"cwd": GS_SHARED},
             rp_call("c3", "2026-09-25T10:02:00Z", "Bash", {"command": "echo 'unclosed"}) | {"cwd": GS_SHARED},
+            # a 2.1.300+ api-request-blob copy of c2 carries no cwd: not a fourth command
+            {
+                "type": "api-request-blob",
+                "hash": "h8",
+                "message": rp_call("c2", "", "Bash", {"command": "git status"})["message"],
+            },
         ]
     ),
     encoding="utf-8",
@@ -6066,6 +6423,17 @@ NOTICE = {
 t_bg_done = kg_transcript("stamp-bg-done.jsonl", [kg_prompt("ship"), kg_review(), LAUNCHED, NOTICE])
 rc, out, err = ps_hook(STAMP, t_bg_done)
 expect("stamp command: a background review whose completion notice arrived -> exit 0", rc, ALLOW, err)
+# The same notice in the compact shape Claude Code writes (`{"type":"queue-operation",...`): the guard's
+# other_record() pre-parse branch, which json.dumps' spaced shape above never reaches.
+t_bg_done_compact = kg_transcript("stamp-bg-done-compact.jsonl", [kg_prompt("ship"), kg_review(), LAUNCHED])
+with t_bg_done_compact.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(NOTICE, separators=(",", ":")) + "\n")
+expect_true(
+    "fixture: the notice line opens on its type, compact",
+    '{"type":"queue-operation"' in t_bg_done_compact.read_text(encoding="utf-8"),
+)
+rc, out, err = ps_hook(STAMP, t_bg_done_compact)
+expect("stamp command: a completion notice in the compact queue-operation line -> exit 0", rc, ALLOW, err)
 FAILED_NOTICE = NOTICE | {"content": str(NOTICE["content"]).replace("completed", "failed")}
 t_bg_failed = kg_transcript("stamp-bg-failed.jsonl", [kg_prompt("ship"), kg_review(), LAUNCHED, FAILED_NOTICE])
 rc, out, err = ps_hook(STAMP, t_bg_failed)

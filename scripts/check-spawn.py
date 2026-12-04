@@ -57,6 +57,21 @@ overlap for a record split across reads, a SCAN_SECONDS budget checked between
 chunks). State lives in `<agent-library>/state/fable-out.json`, replaced
 atomically; a malformed or future-dated field is dropped.
 `LOST_MARY_FABLE=off` forces the fallback, `=on` disables it.
+
+The rewrite against 2.1.336 (checked 2026-12-04 in the bundle's Agent input schema: `description`,
+`prompt`, `subagent_type`, `model`, `effort`, `run_in_background`, `name`, `team_name`, `mode`,
+`isolation`, `cwd`): since 2.1.300 `updatedInput` is validated like the model's own input - unknown
+keys dropped, a rejected value denies the call. `updated` is the model's own input, already valid,
+minus `name`/`team_name` and with `model` set to "opus", one of the enum's aliases (sonnet, opus,
+haiku, fable); a full model id would be rejected, so FALLBACK_MODEL must stay an alias. `effort`
+passes through untouched. Nothing here prints `"decision": "block"` (2.1.326 makes such a line hold
+in more cases): a block is exit 2 with a MISSING: line, only for an `implement` brief.
+2.1.330's carry-over ("a subagent's model fallback carries over: agents with no model and forks it
+then starts run on the fallback") does not conflict: it follows the runtime's own fallback
+(`fallbackModel`, which by the docs above is not triggered by the usage-credit 429 this hook acts
+on), and it reaches only spawns WITHOUT a model. A spawn rewritten
+here carries `model: "opus"` explicitly, so the carry-over never sees it; one left alone keeps the
+runtime's behaviour. The two never pick different models for the same spawn.
 `LOST_MARY_PROJECTS_DIR` / `LOST_MARY_STATE_DIR` relocate the two roots (tests).
 `LOST_MARY_SCAN_SECONDS` overrides the budget (tests). On any error the spawn
 goes unchanged.

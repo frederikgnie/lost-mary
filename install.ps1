@@ -258,12 +258,12 @@ function Test-Settings {
             try { $version = (& claude --version 2>$null | Out-String) } catch { $version = $null }
             if ($version -match '^\s*(\d+)\.(\d+)\.(\d+)') {
                 $v = [version]"$($Matches[1]).$($Matches[2]).$($Matches[3])"
-                if ($v -lt [version]'2.1.288') {
-                    Write-Host "DRIFT: exec-form hooks need Claude Code 2.1.288 or later (the oldest measured); this is $v [$Settings]"
+                if ($v -lt [version]'2.1.139') {
+                    Write-Host "DRIFT: exec-form hooks need Claude Code 2.1.139 or later (args added there; measured on 2.1.288+); this is $v [$Settings]"
                     $script:DriftCount++
                 }
             } else {
-                Write-Host 'NOTE: claude not found to check its version - exec-form hooks were measured on 2.1.288 and later'
+                Write-Host 'NOTE: claude not found to check its version - exec-form hooks need 2.1.139 or later'
             }
         }
     }
