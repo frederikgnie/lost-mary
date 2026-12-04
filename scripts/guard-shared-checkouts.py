@@ -275,6 +275,19 @@ STAMP_PIN = (
     "pins it to the reviewed head: add `--match-head-commit {sha}` to the `gh pr merge`, so a push after the review "
     "makes GitHub refuse it instead of merging unreviewed commits."
 )
+# A transcript's conversation records. 2.1.300+ also writes `api-request-blob` records - a later copy of each
+# request's tool calls and results, with no cwd and no timestamp - and `api-request-shape` ones whose tool
+# descriptions mention merges: read as calls, a copy of an earlier merge (no cwd: never "the same PR") spent the
+# review. Those lines start with their type, so most are skipped before any parse (TURN_PREFIXES).
+TURNS = ("user", "assistant")
+TURN_PREFIXES = ('{"type":"user"', '{"type":"assistant"')
+
+
+def other_record(line: str) -> bool:
+    """A transcript line that is surely no user or assistant record - judged on its first bytes, unparsed."""
+    return line.startswith('{"type":"') and not line.startswith(TURN_PREFIXES)
+
+
 RECORDED = re.compile(r"recorded: ([^\s#]+/[^\s#]+)#(?P<n>\d+) reviewed at")  # pr-state's success line
 STAMP_ALONE = (
     "guard-shared-checkouts: held - run `pr-state.py reviewed {number}` alone in its call (a `cd` before it at "
@@ -1399,13 +1412,15 @@ def session_worktrees(transcript: str) -> set[tuple[str, ...]]:
     try:
         with Path(transcript).open("r", encoding="utf-8", errors="replace") as handle:
             for line in handle:
-                if not WORKTREE_ADD.search(line) or '"tool_use"' not in line:
+                if other_record(line) or not WORKTREE_ADD.search(line) or '"tool_use"' not in line:
                     continue
                 try:
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                message = record.get("message") if isinstance(record, dict) else None
+                if not isinstance(record, dict) or record.get("type") not in TURNS:
+                    continue
+                message = record.get("message")
                 content = message.get("content") if isinstance(message, dict) else None
                 for block in content if isinstance(content, list) else []:
                     if not isinstance(block, dict) or block.get("name") not in SHELL_TOOLS:
@@ -1680,6 +1695,11 @@ def reviewed_for(
     try:
         with transcript.open("r", encoding="utf-8", errors="replace") as handle:
             for line in handle:
+                if other_record(line):  # a copy or request metadata (TURNS) - read only for a completion notice
+                    for uid in review_ids - done:
+                        if f"<tool-use-id>{uid}</tool-use-id>" in line and "<status>completed</status>" in line:
+                            done.add(uid)
+                    continue
                 # Parse only what can matter - a review spawn, anything mentioning a merge or a default-repo change,
                 # the result of an earlier merge call: a 76 MB transcript is read in well under a second.
                 if not (
@@ -1699,7 +1719,9 @@ def reviewed_for(
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                message = record.get("message") if isinstance(record, dict) else None
+                if not isinstance(record, dict) or record.get("type") not in TURNS:
+                    continue
+                message = record.get("message")
                 content = message.get("content") if isinstance(message, dict) else None
                 if not isinstance(content, list):
                     continue

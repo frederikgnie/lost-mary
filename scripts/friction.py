@@ -94,6 +94,11 @@ ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SHELL_TOKEN = re.compile(r"\"[^\"]*\"|'[^']*'|\S+")  # a hook command quotes its interpreter and script paths
 # "<Event> hook feedback:\n[<the hook command>]: <its stderr>" - a block on Stop, as it reaches the transcript
 HOOK_FEEDBACK = re.compile(r"^(\w+) hook feedback:\n\[(.*?)\]: (.*)", re.DOTALL)
+# What a transcript writes for an exec-form hook (`command` + `args`) from 2.1.317 on (first seen 2026-11-04)
+# instead of its command line: its 1-based position among the event's command hooks in settings.json, counted
+# across matcher groups, or no number when the event has only one. Fingerprinted 2026-12-04 (2.1.335) against
+# each hook's own output on Stop, PreToolUse, PostToolUse, SessionStart, SubagentStart and SubagentStop.
+HOOK_PLACEHOLDER = re.compile(r"^command hook(?: (\d+))?$")
 
 
 @dataclass
@@ -142,6 +147,7 @@ class Report:
     hook_notices: Counter[str] = field(default_factory=Counter)
     hook_notice_last: dict[str, str] = field(default_factory=dict)
     hooks: dict[str, HookSeen] = field(default_factory=dict)
+    wired: dict[str, list[str]] = field(default_factory=dict)  # event -> identities of its command hooks, in order
     allow_total: int = 0
     dead_allow: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -269,6 +275,20 @@ def hook_identity(command: str, fallback: str = "(unknown hook)") -> str:
     return clean_line(command)[:60] or fallback
 
 
+def identify(report: Report, event: str, command: str, fallback: str = "(unknown hook)") -> str:
+    """hook_identity(), with a placeholder name (HOOK_PLACEHOLDER) mapped back to the wired hook it stands for.
+
+    The mapping uses the user settings only; a project's own hooks would shift the count. A placeholder that maps
+    to nothing keeps its event, so `command hook 2` of Stop and of PostToolUse are never one row.
+    """
+    found = HOOK_PLACEHOLDER.match(command.strip())
+    if found is None:
+        return hook_identity(command, fallback)
+    wired = report.wired.get(event, [])
+    index = int(found.group(1)) - 1 if found.group(1) else (0 if len(wired) == 1 else -1)
+    return wired[index] if 0 <= index < len(wired) else f"{event} {command.strip()}"
+
+
 def record_hook_fire(
     report: Report, identity: str, event: str, when: str, *, block: bool, notice: bool, commandless: bool = False
 ) -> None:
@@ -307,14 +327,16 @@ def scan_hook_record(record: dict[str, Any], report: Report, when: str = "") -> 
         detail = detail if isinstance(detail, dict) else {}
         command = str(detail.get("command") or "")
         report.hook_blocks[event] += 1
-        identity = hook_identity(command, named)
+        identity = identify(report, event, command, named)
         record_hook_fire(report, identity, event, when, block=True, notice=False, commandless=not command)
         return
     # hook_success names its own command; hook_additional_context carries neither command nor exitCode
     # nor stderr, so it falls through to a plain firing under its hookName - context added, nothing wrong.
     command = str(attachment.get("command") or "")
-    identity = hook_identity(command, named)
+    identity = identify(report, event, command, named)
     stderr = str(attachment.get("stderr") or "").strip()
+    if kind == "hook_cancelled" and attachment.get("timedOut") is True:  # 2.1.3xx: a hook killed at its timeout
+        stderr = f"timed out after {attachment.get('timeoutMs') or '?'} ms"
     code = attachment.get("exitCode")
     if code == 2:  # not observed on this version, but a block is a block whatever shape it arrives in
         report.hook_blocks[event] += 1
@@ -358,7 +380,8 @@ def scan_hook_feedback(record: dict[str, Any], report: Report, when: str, counte
     event, command = match.group(1), match.group(2)
     report.hook_fires[event] += 1
     report.hook_blocks[event] += 1
-    record_hook_fire(report, hook_identity(command), event, when, block=True, notice=False, commandless=not command)
+    identity = identify(report, event, command)
+    record_hook_fire(report, identity, event, when, block=True, notice=False, commandless=not command)
 
 
 def clean_line(text: str) -> str:
@@ -501,7 +524,8 @@ def scan_transcript(path: Path, stats: ProjectStats, report: Report, no_punt: An
                 after_gate = is_no_punt_feedback(record) and BLOCKED_GATE in str(content)[:600]
                 if no_punt is not None and no_punt.is_prompt(record):
                     turn_refused = False  # a real prompt starts a turn; hook feedback and meta records do not
-            if not isinstance(content, list):
+            # 2.1.300+ `api-request-blob` records repeat each request's calls and results: count them once.
+            if kind not in ("user", "assistant") or not isinstance(content, list):
                 continue
             for item in content:
                 if not isinstance(item, dict):
@@ -597,6 +621,8 @@ def build_report(
     without hand-backs rather than loading one of the scripts it is about to judge.
     """
     report = Report(since=since)
+    for hook in wired_hooks(settings)[0]:  # what a placeholder hook name in a transcript maps back to
+        report.wired.setdefault(hook.event, []).append(hook.identity)
     no_punt: Any = None
     if hand_backs:
         no_punt, note = load_no_punt()

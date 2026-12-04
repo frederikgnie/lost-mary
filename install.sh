@@ -304,10 +304,10 @@ if exec_form:
     except (OSError, subprocess.SubprocessError):
         out = ""
     v = re.match(r"\s*(\d+)\.(\d+)\.(\d+)", out)
-    if v and tuple(map(int, v.groups())) < (2, 1, 288):
-        print(f"DRIFT exec-form hooks need Claude Code 2.1.288 or later (the oldest measured); this is {v.group(0).strip()}")
+    if v and tuple(map(int, v.groups())) < (2, 1, 139):
+        print(f"DRIFT exec-form hooks need Claude Code 2.1.139 or later (args added there; measured on 2.1.288+); this is {v.group(0).strip()}")
     elif not v:
-        print("NOTE: claude not found to check its version - exec-form hooks were measured on 2.1.288 and later")
+        print("NOTE: claude not found to check its version - exec-form hooks need 2.1.139 or later")
 # Auto mode: custom classifier rules must extend the built-ins, not replace them.
 perms = data.get("permissions") or {}
 auto = data.get("autoMode") or {}

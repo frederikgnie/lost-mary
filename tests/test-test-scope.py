@@ -311,6 +311,57 @@ status_before = git(PROJ, "status", "--porcelain")
 scope()
 check("the CLI changed nothing in the tree or index", git(PROJ, "status", "--porcelain") == status_before)
 
+# --- import rule: a test importing the changed module by dotted name ----------------------------------
+# Committed, then scoped with --base HEAD, so only the module touched afterwards counts as changed.
+fresh("case-imports")
+for rel in ("src/pkg/sub/__init__.py", "src/pkg/sub/mod.py", "src/other/sub/__init__.py", "src/other/sub/mod.py"):
+    write(rel)
+write("tests/test_dotted.py", "import pkg.sub.mod as m\n")
+write("tests/test_from_list.py", "from pkg.sub import thing, mod\n")
+write("tests/test_paren.py", "from pkg.sub import (\n    thing,\n    mod,\n)\n")
+write("tests/test_patch.py", 'PATCH = "pkg.sub.mod.clock"\n')
+write("tests/test_other.py", "import other.sub.mod\nfrom other.sub import mod\n")  # same stem, other package
+write("tests/test_near.py", "from pkg.sub import model, mod_v2\nimport pkg.sub.mod_v2\nimport xpkg.sub.mod\n")
+commit_all("import fixtures")
+touch("src/pkg/sub/mod.py")
+r = scope("--base", "HEAD")
+got = r.stdout.splitlines()
+check("`import pkg.sub.mod` selects the test (src/ dropped)", "tests/test_dotted.py" in got, repr(r))
+check("`from pkg.sub import thing, mod` selects the test", "tests/test_from_list.py" in got, repr(r))
+check("`from pkg.sub import (\\n thing,\\n mod)` selects the test", "tests/test_paren.py" in got, repr(r))
+expect(
+    "pkg/sub/mod.py -> its importers only, not other.sub.mod's test nor model/mod_v2/xpkg",
+    r,
+    ["tests/test_dotted.py", "tests/test_from_list.py", "tests/test_paren.py", "tests/test_patch.py"],
+)
+fresh("case-imports-other")
+git(PROJ, "merge", "-q", "--ff-only", "case-imports")
+touch("src/other/sub/mod.py")
+expect("other/sub/mod.py (same stem) -> only its own importer", scope("--base", "HEAD"), ["tests/test_other.py"])
+
+# --- test files are listed by git: no gitignored dir, no symlink or junction is searched --------------
+fresh("case-listing")
+outside = TMP / "outside_store"
+outside.mkdir()
+write("test_alpha.py", base=outside)
+link = PROJ / "store"
+if sys.platform == "win32":  # a junction needs no privilege; it is what the walk followed on 2026-12-04
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], check=True, capture_output=True)
+else:
+    link.symlink_to(outside, target_is_directory=True)
+check("fixture: the link resolves to the outside test file", (link / "test_alpha.py").is_file())
+write(".gitignore", "scratch/\n")
+write("scratch/test_alpha.py")  # gitignored, never listed by git
+touch("src/pkg/alpha.py")
+expect("a gitignored dir and a symlinked/junctioned dir are not searched", scope(), ALPHA)
+write("conftest.py")  # a root conftest selects every listed test file
+expect("a root conftest does not reach them either", scope(), ALL_TESTS)
+try:
+    link.unlink()  # removes the link, never the target
+except (IsADirectoryError, PermissionError):
+    os.rmdir(link)  # a junction on Windows
+shutil.rmtree(PROJ / "scratch")
+
 git(PROJ, "worktree", "remove", "--force", str(PROJ / "inner_wt"))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

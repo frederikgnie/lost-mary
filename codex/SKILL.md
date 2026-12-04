@@ -47,15 +47,18 @@ permissions take precedence over these files.
   use Codex attribution instead of Claude attribution, and pass the owning
   account's token per command (`GH_TOKEN`) instead of switching the global `gh`
   account. Use a body file for multiline CLI descriptions.
-- This adapter installs no Claude hooks, global instructions, model overrides,
-  ledger, cleanup automation, or review-stamp enforcement. Do not run `pr-state.py`
+- This adapter installs no hooks (Codex supports Claude-shaped ones; the adapter
+  chooses not to wire them), global instructions, model overrides, ledger,
+  cleanup automation, or review-stamp enforcement. Do not run `pr-state.py`
   or claim a stamp, automatic lint, hook bounce, ledger record, or physical role
   restriction exists. Retain native tool results as evidence, re-run the decisive
   check at the procedure's validation stage, and review the actual final diff
-  before an authorized merge. Treat native permissions as the enforcement layer.
+  before an authorized merge. Treat native permissions as the enforcement layer;
+  under `codex exec` (0.174.0+) a step that needs interactive approval is
+  declined, so report it as unmet rather than retrying it another way.
   Preserve relevant decisions and evidence using the runtime's supported handoff
   or compaction facilities, without writing Claude runtime state.
 
 The procedure's autonomy and evidence discipline apply here as instructions;
-Claude's hook-level enforcement does not. Report any verification limitation
+Claude's hook-level enforcement is not installed. Report any verification limitation
 honestly and keep completing work that remains possible.

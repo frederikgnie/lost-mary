@@ -61,7 +61,11 @@ def commands(projects: Path) -> list[tuple[str, str, bool]]:
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            message = record.get("message") if isinstance(record, dict) else None
+            # Assistant records only: a 2.1.300+ `api-request-blob` repeats the call with no `cwd`, which would
+            # replay it a second time against the wrong directory.
+            if not isinstance(record, dict) or record.get("type") != "assistant":
+                continue
+            message = record.get("message")
             content = message.get("content") if isinstance(message, dict) else None
             for block in content if isinstance(content, list) else []:
                 if not isinstance(block, dict) or block.get("name") not in ("Bash", "PowerShell"):

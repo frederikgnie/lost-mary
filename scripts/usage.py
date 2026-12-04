@@ -6,6 +6,11 @@ tool_use blocks) that repeat the same usage, so messages are deduplicated on
 `message.id`. Subagent transcripts live under `<session>/subagents/`, which is
 how lead and subagent are told apart. Reads transcripts only; writes nothing.
 
+Caveat: subagent totals before 2.1.307 (released 2026-10-21) may UNDERCOUNT. Until
+then subagent transcripts recorded placeholder token usage for streamed responses
+(2.1.307 release notes). The report counts the subagent messages written by an
+older version, so a window that reaches back that far says so.
+
     python scripts/usage.py --since 2026-09-15
 """
 
@@ -17,6 +22,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 Key = tuple[str, str]  # (role, model)
+PLACEHOLDER_USAGE_FIXED = (2, 1, 307)  # subagent transcripts carried placeholder usage before this version
 
 
 def collect(root: Path, since: str) -> tuple[defaultdict[Key, Counter[str]], int]:
@@ -56,7 +62,19 @@ def collect(root: Path, since: str) -> tuple[defaultdict[Key, Counter[str]], int
             t["in"] += int(usage.get("input_tokens") or 0)
             t["cache_w"] += int(usage.get("cache_creation_input_tokens") or 0)
             t["cache_r"] += int(usage.get("cache_read_input_tokens") or 0)
+            if role == "subagent" and older_than(rec.get("version"), PLACEHOLDER_USAGE_FIXED):
+                t["pre_fix"] += 1
     return totals, files
+
+
+def older_than(version: object, fixed: tuple[int, ...]) -> bool:
+    """Whether a record's `version` ("2.1.304") predates `fixed`; an absent or unreadable one is not counted."""
+    if not isinstance(version, str):
+        return False
+    try:
+        return tuple(int(part) for part in version.split(".")) < fixed
+    except ValueError:
+        return False
 
 
 def render(totals: defaultdict[Key, Counter[str]], files: int, since: str) -> str:
@@ -83,6 +101,13 @@ def render(totals: defaultdict[Key, Counter[str]], files: int, since: str) -> st
         lines.append(
             f"  {col:8} lead {lead / tot:6.1%}   subagents {sub / tot:6.1%}   fable total {(lead + sub) / tot:6.1%}"
         )
+    pre_fix = sum(t["pre_fix"] for (role, _), t in totals.items() if role == "subagent")
+    if pre_fix:
+        lines += [
+            "",
+            f"caveat: {pre_fix} subagent message(s) were written before Claude Code 2.1.307 (2026-10-21), whose "
+            "subagent transcripts could record placeholder token usage - subagent totals may undercount.",
+        ]
     return "\n".join(lines)
 
 

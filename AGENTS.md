@@ -82,9 +82,24 @@ spends anything (measured 2026-09-16, 2.1.273).
 done that anyway - so the case needs sharpening or retiring. Graders marked
 `arm: with-only` are a plugin-fired indicator, not part of the score.
 
-Five cases live in `evals/<case>/prompt.md` with `evals/<case>/graders/*.md`;
-each `runs:` value carries a comment saying why it is what it is. Before adding
-one:
+**Reading a delta** (added 2026-12-04). Three runs per arm is suggestive only:
+the fifth `keep-going` reading's 3/3 against 0/3 is two-sided Fisher p = 0.10.
+A delta that is meant to confirm something needs at least 10 runs per arm.
+Readings taken before 2.1.299 may include runs that hit an API error and were
+graded anyway. From 2.1.327 the eval's deny rules override plugin permission
+hooks (`permit.py`), so with-arm readings from before and after that version
+are not comparable. Every reading below was taken before 2.1.299, at n <= 3,
+and stands as recorded.
+
+Eleven cases live in `evals/<case>/prompt.md` with `evals/<case>/graders/*.md`
+(counted 2026-12-04; `evals/results/` is run output, not a case): the five the
+readings below use - `evidence-in-report`, `keep-going`, `no-hand-back`,
+`no-menu`, `spawn-contract` - and six `pycheck-*` cases for the per-edit hook,
+four that should fire (`edit-existing`, `optional-return`,
+`pasted-latent-bug`, `wrong-arg-type`) and two that should not (`neg-markdown`,
+`neg-question`). `evals/codex-smoke.py` is a separate opt-in live Codex check,
+not a `plugin eval` case. Each `runs:` value carries a comment saying why it is
+what it is. Before adding one:
 
 - **No case may need `Bash`.** Granting it requires an OS sandbox backend and
   native Windows has none, so a Bash-granting case only runs under WSL2.

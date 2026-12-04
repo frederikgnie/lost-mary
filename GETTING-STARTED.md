@@ -38,7 +38,8 @@ bash start per hook - seconds each on a busy machine - but also means no shell
 expands `$HOME` or `~`, so both paths must be absolute. A wrong script path
 blocks rather than fails open (python exits 2, the block code), so run
 `.\install.ps1 -Verify` after editing: it checks that every exec-form script
-exists. Exec form was measured on Claude Code 2.1.288 and later.
+exists. Exec form needs Claude Code 2.1.139 or later (where `args` was added); it was
+measured on 2.1.288 and later.
 
 Without this step the library is documentation. With it:
 

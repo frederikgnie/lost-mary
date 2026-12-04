@@ -29,10 +29,12 @@ KNOWN_KEYS = {
     "tools",
     "disallowedTools",
     "maxTurns",
+    "autoCompactWindow",
     "skills",
     "mcpServers",
     "memory",
     "background",
+    "omitClaudeMd",
     "isolation",
     "color",
     "initialPrompt",
@@ -159,6 +161,16 @@ def self_test() -> list[str]:
     found = check_agent(base.format(tools="Read, Grep, Glob"), "review")
     if any("outside the allow-list" in p for p in found):
         problems.append("self-test: read-only checker rejected a clean allow-list")
+    # Keys documented since 2.1.83 (initialPrompt), 2.1.248 (experimental),
+    # 2.1.271 (omitClaudeMd) and 2.1.296 (autoCompactWindow) must not read as typos.
+    clean = base.format(tools="Read, Grep, Glob")
+    documented = "autoCompactWindow: 100000\nomitClaudeMd: true\ninitialPrompt: hi\nexperimental: x\n"
+    found = check_agent(clean.replace("---\n", "---\n" + documented, 1), "review")
+    if any("unrecognized frontmatter keys" in p for p in found):
+        problems.append(f"self-test: documented frontmatter keys rejected: {found}")
+    found = check_agent(clean.replace("---\n", "---\nomitClaudeMD: true\n", 1), "review")
+    if not any("unrecognized frontmatter keys" in p for p in found):
+        problems.append("self-test: a misspelled key (omitClaudeMD) was accepted")
     return problems
 
 

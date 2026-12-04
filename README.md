@@ -33,10 +33,14 @@ hook wiring are unchanged, and do not refresh the optional Codex installation.
 
 Codex runs the canonical procedure as written, using native tools and the user's
 configured model. This is **instruction-level
-support**, not Claude hook parity: no Stop/SubagentStop hooks, automatic per-edit
-lint, ledger, model fallback, review stamps, or checkout cleanup are installed.
-The adapter explicitly handles those differences; native Codex permissions still
-apply. Roles are passed to available native subagents, not registered as global
+support**, not Claude hook parity - by choice of the adapter, not a Codex limit.
+Codex has Claude-shaped hooks (`Stop`, `SubagentStop`, `PreToolUse`,
+`PostToolUse`, `decision: "block"`, approved per hook hash in `/hooks`), but the
+adapter installs none: no Stop/SubagentStop bounce, automatic per-edit lint,
+ledger, model fallback, review stamps, or checkout cleanup. The adapter
+explicitly handles those differences; native Codex permissions still apply, and
+from 0.174.0 `codex exec` declines requests that need interactive approval.
+Roles are passed to available native subagents, not registered as global
 Codex agent definitions. When delegation is unavailable, the lead does the work.
 
 For an opt-in live check, run `python evals/codex-smoke.py --output
