@@ -98,7 +98,9 @@ KEY = re.compile(r"^([A-Za-z_][\w-]*):(?:[ \t]+(.*))?$")
 BLOCK_SCALAR = re.compile(r"^([|>])([-+]?)$")
 INT = re.compile(r"^[-+]?\d+$")
 FLOAT = re.compile(r"^[-+]?(?:\d+\.\d*|\.\d+)$")
-UNSUPPORTED_START = tuple("&*!%@`?")
+# `|` and `>` here are the block headers BLOCK_SCALAR does not accept (`|2-`, `>1`): the valid ones are matched
+# before a value ever reaches _scalar, so one that gets this far would otherwise be read as plain text.
+UNSUPPORTED_START = tuple("&*!%@`?|>")
 
 
 def _indent(line: str) -> int:
@@ -108,13 +110,18 @@ def _indent(line: str) -> int:
 
 
 def _strip_comment(text: str) -> str:
-    """Drop a trailing ` # comment` from a plain or flow value (quoted spans are respected)."""
+    """Drop a trailing ` # comment` from a plain or flow value.
+
+    Quotes are tracked only in a value that opens on a quote or a flow collection: in a plain scalar an
+    apostrophe is a letter (`the case's control  # why`), and YAML ends that scalar at the ` #` regardless.
+    """
+    track = text[:1] in ("'", '"', "[", "{")
     quote = ""
     for n, ch in enumerate(text):
         if quote:
             if ch == quote:
                 quote = ""
-        elif ch in "\"'":
+        elif track and ch in "\"'":
             quote = ch
         elif ch == "#" and (n == 0 or text[n - 1] in " \t"):
             return text[:n].rstrip()
@@ -568,6 +575,8 @@ def parser_self_test() -> None:
         "    folded item\n"
         "same:\n"
         "- at key indent\n"
+        "prediction: with = without  # the case's control\n"
+        "note: the case's control  # an apostrophe in a plain scalar\n"
     )
     wanted = {
         "name": "x",
@@ -583,6 +592,8 @@ def parser_self_test() -> None:
         "context": {"scaffold_script": "scaffold.sh"},
         "list": ["plain item continued", "folded item"],
         "same": ["at key indent"],
+        "prediction": "with = without",
+        "note": "the case's control",
     }
     got = parse_yaml(sample)
     check("YAML subset parser reads every construct the eval files use", got == wanted, f"{got!r}")
@@ -594,6 +605,8 @@ def parser_self_test() -> None:
         "a: 1\na: 2\n",
         "- k: v\n",
         "a: |+\n  x\n",
+        "pattern: |2-\n    x\n",
+        "a: >1\n  x\n",
     ):
         try:
             parse_yaml(bad)

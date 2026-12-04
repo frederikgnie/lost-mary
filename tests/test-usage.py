@@ -163,6 +163,44 @@ def main() -> int:
     check("the subagents row is 100% of subagent tokens", "100.0%" in section.split("subagents", 1)[-1], section)
     check("the missing-meta note is printed", "2 of the 'other' messages" in section, section)
 
+    print("the mtime skip: a file last written before --since is not opened")
+    start = usage.window_start(SINCE)
+    assert start is not None
+    old = start - 30 * 86400
+    before, before_files = usage.collect(PROJECTS, SINCE)
+    stale = PROJECTS / "c--repo-u" / "s-stale.jsonl"
+    write(stale, [reply("m-stale", 777, when="2026-11-01T10:00:00Z")])
+    os.utime(stale, (old, old))
+    opened: list[Path] = []
+    real_read_text = Path.read_text
+
+    def spy(self: Path, *args: Any, **kwargs: Any) -> str:
+        opened.append(self)
+        return real_read_text(self, *args, **kwargs)
+
+    Path.read_text = spy  # type: ignore[method-assign]
+    try:
+        after, after_files = usage.collect(PROJECTS, SINCE)
+    finally:
+        Path.read_text = real_read_text  # type: ignore[method-assign]
+    check(
+        "an old file whose records all predate --since is skipped unread, totals unchanged, counted as scanned",
+        stale not in opened and after == before and after_files == before_files + 1 and bool(opened),
+        (opened[:3], after_files, before_files),
+    )
+    # The assumption the skip rests on: a record dated inside the window was written inside it, so its file's
+    # mtime is at least that late. A copy that preserved older times (or a clock set back) breaks it - such a
+    # file is skipped and its in-window messages are missed. Pinned as it is, so a change to the rule is a choice.
+    moved = PROJECTS / "c--repo-u" / "s-preserved.jsonl"
+    write(moved, [reply("m-preserved", 555)])
+    os.utime(moved, (old, old))
+    missed, _ = usage.collect(PROJECTS, SINCE)
+    check(
+        "a file with in-window records but an mtime before --since is skipped (the documented blind spot)",
+        missed == before and all(t["out"] != 555 for t in missed.values()),
+        missed,
+    )
+
     shutil.rmtree(TMP, ignore_errors=True)
     print()
     if failures:

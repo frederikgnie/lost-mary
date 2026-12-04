@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -300,6 +301,31 @@ def main() -> int:
     check("it says it is a report, not a loop", "a report, not a loop" in text, text)
     proc = run("--since", "2026-13-01")
     check("a malformed --since exits 2", proc.returncode == 2, proc)
+
+    print("the mtime skip: a file last written before --since (less a day of slack) is not opened")
+    old = datetime.fromisoformat(SINCE).replace(tzinfo=UTC).timestamp() - 30 * 86400
+    before, read_before, _ = friction.collect_corrections(PROJECTS, SINCE, "", None)
+    stale = PROJECTS / "c--repo-delta" / "sess-old.jsonl"
+    write(stale, [user("d1", "2026-10-01T10:00:00Z", "no, I said the old branch")])
+    os.utime(stale, (old, old))
+    after, read_after, _ = friction.collect_corrections(PROJECTS, SINCE, "", None)
+    check(
+        "an old file whose records all predate --since is skipped unread, the corrections unchanged",
+        read_after == read_before and after == before,
+        (read_before, read_after),
+    )
+    # The assumption the skip rests on: a record dated inside the window was written inside it, so its file's
+    # mtime is at least that late. A copy that preserved older times breaks it - such a file is skipped and its
+    # corrections are missed. Pinned as it is, so a change to the rule is a choice, not an accident.
+    preserved = PROJECTS / "c--repo-delta" / "sess-preserved.jsonl"
+    write(preserved, [user("d2", "2026-11-20T10:00:00Z", "no, I said the preserved branch")])
+    os.utime(preserved, (old, old))
+    missed, read_missed, _ = friction.collect_corrections(PROJECTS, SINCE, "", None)
+    check(
+        "a file with in-window records but an mtime before --since is skipped (the documented blind spot)",
+        read_missed == read_before and "preserved branch" not in json.dumps([c.text for c in missed]),
+        (read_missed, [c.text for c in missed][-3:]),
+    )
 
     shutil.rmtree(TMP, ignore_errors=True)
     print()

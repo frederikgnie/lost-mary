@@ -13,7 +13,8 @@ How hooks and roles degrade: `~/.claude/agent-library/capabilities.md`.
   irreversible (production, money, data loss, secrets) or needs data only the
   user holds. A subagent's `MISSING: <field>` is yours to fill.
 - **Close the turn.** A turn that did work ends on `DONE: <check re-run>`,
-  `IN FLIGHT: <agent or branch>` or `BLOCKED: <what only the user can supply>`.
+  `IN FLIGHT: <agent or branch>` or `BLOCKED: <what only the user can supply>` -
+  never on an offer, a menu or "say the word".
 - **Findings are a queue.** Work them to the end, consulting the repository,
   its docs and the web before asking anyone.
 - **Nothing is the user's until tried.** A step is theirs only after a tool
@@ -35,7 +36,8 @@ How hooks and roles degrade: `~/.claude/agent-library/capabilities.md`.
   test on a branch - reported fixed or in flight.
 - **Smallest mode that works.** Do it yourself; `explore` to understand and to
   plan; `implement` for a change you delegate; `review` for an independent
-  check (paste it the `git diff`; it cannot run anything).
+  check (paste it the `git diff`; it cannot run anything). The session-start
+  model policy, if shown, wins over the roles' defaults.
 - **Parallel implementers** only for disjoint `OWNED` in the task's one
   worktree; `isolation: worktree` only when two must run checks on overlapping
   files at once (it branches from the default branch unless `worktree.baseRef`
@@ -50,8 +52,8 @@ How hooks and roles degrade: `~/.claude/agent-library/capabilities.md`.
   hooks); Read/Grep/Glob cost ~0 s. Read, search and list files with them, not
   `cat`, `head`/`tail`, `sed -n`, `grep`, `ls` or PowerShell twins (filtering a
   command's output is fine). Read a file over ~1,000 lines by `offset`/`limit`
-  around a Grep hit, once. Wait for a long run with `run_in_background`, not a
-  foreground loop or `--watch`, which holds the turn.
+  around a Grep hit, and not again unless it changed. Wait for a long run with
+  `run_in_background`, not a foreground loop or `--watch`, which holds the turn.
 - **Shared checkouts keep their branch.** A checkout other sessions share is
   read-only for branch state: work on a branch in your own worktree; never
   `git switch` / `stash` / `reset --hard` there - it moves other sessions' work

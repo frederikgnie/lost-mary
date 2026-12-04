@@ -45,13 +45,21 @@ Reads the final message of the turn and blocks the stop when the message
              not phrase matching): a message that merely lists leftovers cannot
              pass by rewording;
   unproven   closes on `DONE:` while the turn's `Done means:` line names a
-             runnable command, and the turn holds no successful run of that
-             command after its last edit (the exit condition is stated first
-             and never relaxed). Runs are read from the lead's witness lines
-             (`scripts/witness.py`, this turn's `prompt_id`), the transcript
-             when there are none; a command matches on its core tokens -
-             interpreter, flags, quoting and directories aside. A `Done means`
-             that is an `Assumption:` or names no command is judgment, never
+             runnable command in backticks, and the turn holds no successful
+             run of it after its last edit (the exit condition is stated first
+             and never relaxed). A chained command (`ruff check . && pytest`)
+             needs a passing run of each part; a `cd` part drops out. Every
+             edit counts, a sibling worktree's too, except a file under the
+             system temp dir (`tempfile.gettempdir()`, 8.3 and long spellings
+             alike): a scratchpad note written after the run does not make it
+             stale. Runs are read from the
+             lead's witness lines (`scripts/witness.py`, this turn's
+             `prompt_id`), the transcript when there are none. A run matches as
+             check-evidence.py's `runs_command` decides (imported, not copied):
+             one segment of the call starts with the same program and carries
+             the rest of the command's core tokens - so `ruff check tests/x.py`
+             is no run of `python tests/x.py`. A `Done means` that is an
+             `Assumption:` or has no command in backticks is judgment, never
              bounced. Asked once per turn: the second unproven `DONE:` passes
              with a notice and the lead's claim stands as written.
 
@@ -104,7 +112,9 @@ starts with the command tags, and a refused tool call recorded as a
 2026-09-25, 2.1.281: "Permission for this action was denied by the Claude Code
 auto mode classifier. Reason: [...]", "The user doesn't want to proceed with
 this tool use."; the tuple is kept equal to friction.py's by the tests). The
-completion gate also reads `session_id` and the lead's witness lines at
+completion gate also reads `session_id`, `cwd`, the sibling `check-evidence.py`
+(loaded by path; when it cannot be loaded the gate alone fails open, with a
+notice) and the lead's witness lines at
 `<EVIDENCE_ROOT>/<session_id>/witness-lead.jsonl` (`prompt_id`, `tool`,
 `event`, `command`, `interrupted`, `text` - the format `scripts/witness.py`
 documents), and transcript `tool_use` / `tool_result` pairs when the file holds
@@ -113,10 +123,12 @@ none of this turn's calls.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -341,14 +353,9 @@ WITNESS_OK = "PostToolUse"  # the event is the pass signal; a non-zero exit arri
 # A run whose output reports a failure did not pass, whatever its exit (`pytest | tail` hands back tail's).
 FAILED_OUTPUT = re.compile(r"(?im)^\s*Exit code\s+[1-9]\d*|\b[1-9]\d*\s+failed\b")
 BACKTICK_SPAN = re.compile(r"`([^`\n]+)`")
-# Without backticks the command is what precedes the expected result: `pytest -q -> 41 passed`, `pytest -q passes`.
-OUTCOME_SPLIT = re.compile(
-    r"\s*(?:->|=>|→)\s*|\s+(?:passes|pass|passed|prints|shows|exits|returns|succeeds|reports|outputs|says"
-    r"|is|are|stays|runs|clean|green)\b",
-    re.IGNORECASE,
-)
 ASSUMED = re.compile(r"\bassum", re.IGNORECASE)  # "Done means (Assumption): ..." is judgment, not a gate
-# A first token that makes a span a command rather than a file name or an expected output.
+# A first token that makes a backtick span a command rather than a file name or an expected output. Only spans
+# are read: unquoted prose ("make sure the page loads", "go through every caller") is judgment, never a gate.
 COMMAND_HEADS = frozenset(
     {
         "pytest", "py.test", "uv", "uvx", "ruff", "ty", "mypy", "pyright", "tox", "nox", "npm", "pnpm", "yarn",
@@ -357,15 +364,11 @@ COMMAND_HEADS = frozenset(
         "kubectl", "terraform", "cmake", "ctest", "bundle", "rake", "rspec", "java", "dart", "flutter", "cd",
     }
 )  # fmt: skip
-# Tokens that say how a command is launched, not what it runs: `python -m pytest` and `uv run pytest` are `pytest`.
-LAUNCHERS = frozenset(
-    {"py", "uv", "uvx", "run", "node", "npx", "bash", "sh", "pwsh", "powershell", "cmd", "exec", "time"}
-)
-PYTHON_NAME = re.compile(r"^python[\d.]*w?$")
 SCRIPT_SUFFIXES = (".sh", ".ps1", ".exe", ".bat", ".cmd")
-ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-REDIRECT = re.compile(r"^\d*[<>]")
-EDGE_PUNCT = "\"'`;|&(){}<>,"
+# How a named command is matched with a run lives in check-evidence.py (`command_parts`, `runs_command`), which
+# judges a subagent's `BY:` line the same way; it is imported by path, never copied.
+EVIDENCE_SCRIPT = "check-evidence.py"
+EVIDENCE_MODULE = "check_evidence"
 
 IDLE_CAP = 2  # bounces in a row with no tool call after them: the model only rephrased
 TURN_CAP = 6  # bounces in one turn, progress or not; Claude Code overrides at eight
@@ -460,6 +463,7 @@ class Step:
     kind: str  # "edit" | "run"
     command: str = ""
     ok: bool | None = None
+    path: str = ""  # the file an edit wrote ("" when the record names none)
 
 
 @dataclass
@@ -688,10 +692,13 @@ def turn_so_far(transcript: Path, prompt_id: str | None) -> Turn:
                 for tool in tools:
                     name = tool.get("name")
                     if name in EDIT_TOOLS or name in RUN_TOOLS:
-                        tool_input = tool.get("input")
-                        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+                        raw_input = tool.get("input")
+                        tool_input: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
+                        command = tool_input.get("command")
+                        target = tool_input.get("file_path") or tool_input.get("notebook_path")
                         kind_of = "edit" if name in EDIT_TOOLS else "run"
                         step = Step(kind_of, command if isinstance(command, str) else "")
+                        step.path = target if isinstance(target, str) else ""
                         turn.steps.append(step)
                         pending[str(tool.get("id"))] = step
                 if not turn.done_means:
@@ -859,62 +866,80 @@ def blocked_backed(text: str, refused: bool) -> bool:
     return any(not MENU_QUESTION.search(q.group(0)) for q in FACT_QUESTION.finditer(paragraph))
 
 
-def token_key(token: str) -> str:
-    """One shell token as the gate compares it: unquoted, lower case, the last path part, no `.exe`."""
-    key = token.strip(EDGE_PUNCT).replace("\\", "/").lower().rstrip("/")
-    key = key.rsplit("/", 1)[-1]
-    return key[:-4] if key.endswith(".exe") else key
+def matcher() -> Any:
+    """check-evidence.py as a module, imported by path (hyphenated name) and registered in sys.modules first."""
+    loaded = sys.modules.get(EVIDENCE_MODULE)
+    if loaded is not None and hasattr(loaded, "runs_command"):
+        return loaded
+    path = Path(__file__).with_name(EVIDENCE_SCRIPT)
+    spec = importlib.util.spec_from_file_location(EVIDENCE_MODULE, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[EVIDENCE_MODULE] = module  # dataclasses in it look the module up here (3.14)
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(EVIDENCE_MODULE, None)
+        raise
+    return module
 
 
-def core_tokens(command: str) -> list[str]:
-    """What a command runs, without how it is launched: `python -m pytest -q tests/x.py` -> pytest, x.py.
-
-    Interpreters, launchers, flags, environment assignments and redirections drop out, and a path counts by its
-    last part - so the Done-means command and the run differ freely in quoting, directories and flags.
-    """
-    core: list[str] = []
-    for raw in command.split():
-        if ENV_ASSIGN.match(raw) or REDIRECT.match(raw):
-            continue
-        key = token_key(raw)
-        if not key or key.startswith("-") or key in LAUNCHERS or PYTHON_NAME.match(key) or key in core:
-            continue
-        core.append(key)
-    return core
-
-
-def runs_command(command: str, core: list[str]) -> bool:
-    """Whether a run's command carries every core token of the Done-means command (`--x=y` counts as x and y)."""
-    keys = {token_key(piece) for raw in command.split() for piece in raw.split("=")}
-    return bool(core) and all(token in keys for token in core)
-
-
-def looks_like_command(text: str) -> bool:
+def looks_like_command(text: str, evidence: Any) -> bool:
     """A span that starts with an executable: a known tool, a python, `./script` or a script file - not a file name."""
-    words = [w for w in text.split() if not ENV_ASSIGN.match(w)]
+    words = [w for w in text.split() if not evidence.ENV_ASSIGN.match(w)]
     if not words:
         return False
-    head = words[0].strip(EDGE_PUNCT)
+    head = words[0].strip(evidence.EDGE_PUNCT)
     if head.startswith(("./", ".\\")) or head.lower().endswith(SCRIPT_SUFFIXES):
         return True
-    key = token_key(head)
-    return key in COMMAND_HEADS or bool(PYTHON_NAME.match(key))
+    key = evidence.token_key(head)
+    return key in COMMAND_HEADS or bool(evidence.PYTHON_NAME.match(key))
 
 
-def done_commands(raw: str) -> list[str]:
-    """The runnable commands a `Done means` line names: its backtick spans that are commands, else its leading text.
+def done_commands(raw: str, evidence: Any) -> list[str]:
+    """The checks a `Done means` line names: its backtick spans that are commands, each split into its parts.
 
-    Empty - no gate - when the line is an Assumption or names no command: a predicate like "the page shows the
-    new total" is judgment, and the gate does not guess at it.
+    `cd x && pytest -q; ruff check .` names two checks, each gated on its own; the `cd` drops out. Empty - no
+    gate - when the line is an Assumption or carries no command in backticks: a predicate like "the page shows
+    the new total" or "make sure the dashboard loads" is judgment, and the gate does not guess at it.
     """
     text = raw.strip().lstrip(":*_ \t").strip()
     if not text or ASSUMED.search(BACKTICK_SPAN.sub(" ", text)):
         return []
     spans = [span.strip() for span in BACKTICK_SPAN.findall(text)]
-    if spans:
-        return [span for span in spans if looks_like_command(span)]
-    head = OUTCOME_SPLIT.split(text, maxsplit=1)[0].strip().rstrip(".,;:")
-    return [head] if head and looks_like_command(head) else []
+    commands = [span for span in spans if looks_like_command(span, evidence)]
+    return [part for command in commands for part in evidence.command_parts(command)]
+
+
+def path_forms(path: Path) -> set[str]:
+    """A path as written and resolved, case-folded where the OS folds case: `resolve()` expands 8.3 short names
+    (`C:\\Users\\FREDER~1`) even when the file does not exist yet, so either spelling compares equal."""
+    forms = {os.path.normcase(os.path.abspath(path))}
+    try:
+        forms.add(os.path.normcase(str(path.resolve())))
+    except (OSError, RuntimeError):
+        pass
+    return forms
+
+
+def in_temp(path: str, cwd: object) -> bool:
+    """Whether an edited file lies under the system temp dir - where a session's scratchpad lives.
+
+    A relative path is read against the session's `cwd`. Any other file counts as an edit wherever it is: a
+    lead edits sibling worktrees from a session whose cwd is the main checkout.
+    """
+    if not path:
+        return False
+    target = Path(path)
+    if not target.is_absolute() and isinstance(cwd, str) and cwd:
+        target = Path(cwd) / target
+    temps = path_forms(Path(tempfile.gettempdir()))
+    for form in path_forms(target):
+        for temp in temps:
+            if form == temp or form.startswith(temp.rstrip(os.sep) + os.sep):
+                return True
+    return False
 
 
 def parse_witness_line(text: str) -> Any:
@@ -953,7 +978,8 @@ def witness_steps(payload: dict[str, Any]) -> list[Step] | None:
             tool, passed = record.get("tool"), record.get("event") == WITNESS_OK
             if tool in EDIT_TOOLS:
                 if passed:
-                    steps.append(Step("edit", "", True))
+                    target = record.get("file_path")
+                    steps.append(Step("edit", "", True, target if isinstance(target, str) else ""))
             elif tool in RUN_TOOLS and isinstance(record.get("command"), str):
                 output = record.get("text")
                 failed = record.get("interrupted") is True or bool(FAILED_OUTPUT.search(str(output or "")))
@@ -965,9 +991,19 @@ def completion_gap(payload: dict[str, Any], turn: Turn) -> HandBack | None:
     """A `DONE:` whose Done-means command has no successful run after the turn's last edit, or None.
 
     A run whose result is not on record yet (the transcript lags) is given the benefit of the doubt; a failed
-    one is not. When the command ran several times after the last edit, the latest run decides.
+    one is not. When the command ran several times after the last edit, the latest run decides. Each part of a
+    chained command (`ruff check . && pytest -q`) needs its own passing run. Every edit counts - a sibling
+    worktree's included - except a file under the system temp dir: a scratchpad note written after the run does
+    not make the run stale.
     """
-    commands = done_commands(turn.done_means_raw)
+    if not BACKTICK_SPAN.search(turn.done_means_raw):
+        return None
+    try:
+        evidence = matcher()
+    except Exception as exc:  # the gate fails open, loudly; the other checks have already run
+        notice(f"cannot load {EVIDENCE_SCRIPT} ({exc!r}); the Done-means run is not checked - allowing")
+        return None
+    commands = done_commands(turn.done_means_raw, evidence)
     if not commands:
         return None
     try:
@@ -976,12 +1012,15 @@ def completion_gap(payload: dict[str, Any], turn: Turn) -> HandBack | None:
         notice(f"witness file unreadable ({exc}); using the transcript")
         steps = None
     steps = turn.steps if steps is None else steps
-    last_edit = max((i for i, s in enumerate(steps) if s.kind == "edit" and s.ok is not False), default=-1)
+    cwd = payload.get("cwd")
+    last_edit = max(
+        (i for i, s in enumerate(steps) if s.kind == "edit" and s.ok is not False and not in_temp(s.path, cwd)),
+        default=-1,
+    )
     for command in commands:
-        core = core_tokens(command)
-        if not core:
-            continue
-        matching = [(i, s) for i, s in enumerate(steps) if s.kind == "run" and runs_command(s.command, core)]
+        matching = [
+            (i, s) for i, s in enumerate(steps) if s.kind == "run" and evidence.runs_command(s.command, command)
+        ]
         after = [s for i, s in matching if i > last_edit]
         if after and after[-1].ok is not False:
             continue

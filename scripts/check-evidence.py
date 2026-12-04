@@ -12,15 +12,21 @@ stop, this hook reads its own JSONL transcript and blocks the stop when:
   B. the message claims validation but no validation command was run;
   C. files were edited, nothing was run, and the message does not say so.
 
-and, on any subagent report that carries one, the verdict (agents/implement.md):
+and the verdict (agents/implement.md). Rules D and E judge the report of ANY
+subagent this hook runs on (the example wiring: `implement|general-purpose`)
+that writes a `VERDICT:` line, whatever its role; rule F is `implement`-only:
 
   D. `VERDICT: VERIFIED` whose `BY:` names no command, or a command with no
-     successful run in this agent's evidence (the latest matching run decides;
-     a command matches on its core tokens - interpreter, flags, quoting and
-     directories aside);
+     successful run in this agent's evidence (the latest matching run decides).
+     A `BY:` command is split on `&&` / `;` / `||` into checks, each matched on
+     its own (a `cd` part drops out); a call matches when one of its segments
+     starts with the same program and carries the check's other core tokens -
+     interpreter, launcher, short flags, quoting and directories aside
+     (`runs_command`, the one definition no-punt's completion gate imports);
   E. `VERDICT: VERIFIED` whose `BY:` names only static checks (lint, type
-     check, format check) while the report's `DONE MEANS` is not itself a
-     static check - those cannot verify behaviour;
+     check, format check - `ruff`, `ty`, `mypy`, `npm run lint`, `cargo
+     clippy`, `go vet`, ...) while neither the report's nor the brief's
+     `DONE MEANS` is itself a static check - those cannot verify behaviour;
   F. an `implement` report with no `VERDICT:` line, when its brief carried the
      contract (`DONE MEANS:` and `VALIDATION:` in the transcript's first user
      record - check-spawn requires both on every implement spawn). A
@@ -193,19 +199,38 @@ VERDICT_LINE = re.compile(r"(?m)^[ \t>*_`-]*(?i:verdict)[*_`]*\s*:[*_`\s]*(NOT[ 
 BY_LINE = re.compile(r"(?m)^[ \t>*_`-]*BY[*_`]*\s*:[ \t]*(.+)$")
 DONE_MEANS_LINE = re.compile(r"(?m)^[ \t>*_`-]*DONE MEANS[*_`]*\s*:(.*)$")
 BACKTICK_SPAN = re.compile(r"`([^`\n]+)`")
-BY_SPLIT = re.compile(r"\s+(?:->|=>|→|-\s|\()")  # `BY: pytest -q -> 12 passed` names `pytest -q`
+BY_SPLIT = re.compile(r"\s+(?:->|=>|\u2192|-\s|\()")  # `BY: pytest -q -> 12 passed` names `pytest -q`
 STATIC_KINDS = frozenset({"lint", "type"})
-CONTRACT_FIELDS = (re.compile(r"\bDONE MEANS\s*:"), re.compile(r"\bVALIDATION\s*:"))
-MISSING_RETURN = re.compile(r"^\s*MISSING\s*:")
-VERDICT_ROLE = "implement"
-# Core tokens of a command, as no-punt.py's completion gate compares them (tests pin the two equal).
-LAUNCHERS = frozenset(
-    {"py", "uv", "uvx", "run", "node", "npx", "bash", "sh", "pwsh", "powershell", "cmd", "exec", "time"}
+# Static checks `classify` files under "test" (a runner's script name) or does not know: they cannot verify
+# behaviour either. Matched on a segment after its env/runner prefix, a path before the tool allowed.
+STATIC_TOOL = re.compile(
+    r"""^["']?(?:[A-Za-z]:)?(?:[^\s"']*[\\/])?(?:"""
+    r"(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?[\"']?\s+(?:run\s+)?(?:lint|typecheck|type-check)\b"
+    r"|make(?:\.exe)?[\"']?\s+lint\b|cargo(?:\.exe)?[\"']?\s+(?:check|clippy)\b|go(?:\.exe)?[\"']?\s+vet\b"
+    r"|(?:golangci-lint|mypy|pyright|eslint)(?:\.cmd|\.exe)?[\"']?(?=\s|$)|tsc(?:\.cmd|\.exe)?[\"']?\s+.*--noEmit\b)",
+    re.IGNORECASE,
 )
+CONTRACT_FIELDS = (re.compile(r"\bDONE MEANS\s*:"), re.compile(r"\bVALIDATION\s*:"))
+MISSING_RETURN = re.compile(r"(?m)^\s*MISSING\s*:")
+VERDICT_ROLE = "implement"
+
+# --- comparing a named command with a run ---------------------------------------------------
+# The one definition: no-punt.py's completion gate imports these (by path, registered in sys.modules) rather
+# than carrying a copy, so a `Done means` command and a `BY:` command can never be matched two ways.
+# Tokens that say how a command is launched, not what it runs: `python -m pytest` and `uv run pytest` are `pytest`.
+LAUNCHERS = frozenset({"py", "uv", "uvx", "node", "npx", "bash", "sh", "pwsh", "powershell", "cmd", "exec", "time"})
+# `run` is a launcher only right after these (`uv run pytest`, `npm run test`); `make run` and `cargo run` run it.
+RUN_AFTER = frozenset({"uv", "npm", "pnpm", "yarn", "poetry", "bun"})
 PYTHON_NAME = re.compile(r"^python[\d.]*w?$")
+PYTHON_VALUE_FLAGS = frozenset({"-X", "-W"})  # `python -X utf8 tests/x.py`: the value is not the script
+LONG_FLAG = re.compile(r"^--[a-z0-9][a-z0-9_-]*$")  # `--live`, `--runslow`: a mode, kept; `--x=y` is a setting, dropped
 ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 REDIRECT = re.compile(r"^\d*[<>]")
 EDGE_PUNCT = "\"'`;|&(){}<>,"
+# A named command's parts: `cd x && pytest -q; ruff check .` names two checks; a pipe's head is the command.
+PART_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\n)\s*")
+PIPE = re.compile(r"(?<!\|)\|(?!\|)")
+DIRECTORY_CHANGE = frozenset({"cd", "pushd", "popd", "set-location", "sl", "chdir"})
 
 
 def reports_failure(text: str) -> bool:
@@ -612,22 +637,77 @@ def token_key(token: str) -> str:
 
 
 def core_tokens(command: str) -> list[str]:
-    """What a command runs, without how it is launched: `python -m pytest -q tests/x.py` -> pytest, x.py."""
+    """What one command runs, without how it is launched: `python -m pytest -q tests/x.py` -> pytest, x.py.
+
+    Interpreters, launchers, short flags, `--x=y` settings, environment assignments and redirections drop out,
+    and a path counts by its last part. A long flag without a value after the program (`--live`) is kept: it
+    selects what runs. The first token is the program - for `python tests/x.py` that is `x.py`, which is what
+    tells it apart from `ruff check tests/x.py` (program `ruff`).
+    """
     core: list[str] = []
+    previous, skip = "", False
     for raw in command.split():
-        if ENV_ASSIGN.match(raw) or REDIRECT.match(raw):
+        if skip:
+            skip = False
             continue
+        if ENV_ASSIGN.match(raw) or REDIRECT.match(raw):
+            previous = ""
+            continue
+        bare = raw.strip(EDGE_PUNCT)
         key = token_key(raw)
-        if not key or key.startswith("-") or key in LAUNCHERS or PYTHON_NAME.match(key) or key in core:
+        prev, previous = previous, key
+        if bare.startswith("-"):
+            skip = bare in PYTHON_VALUE_FLAGS and bool(PYTHON_NAME.match(prev))
+            if core and LONG_FLAG.match(bare.lower()) and bare.lower() not in core:
+                core.append(bare.lower())
+            continue
+        if key == "run" and prev in RUN_AFTER:
+            continue
+        if not key or key in LAUNCHERS or PYTHON_NAME.match(key) or key in core:
             continue
         core.append(key)
     return core
 
 
-def runs_command(command: str, core: list[str]) -> bool:
-    """Whether a call's command carries every core token of a named command (`--x=y` counts as x and y)."""
-    keys = {token_key(piece) for raw in command.split() for piece in raw.split("=")}
-    return bool(core) and all(token in keys for token in core)
+def call_segments(command: str) -> list[str]:
+    """A shell call's segments, split on `&&`, `||`, `;`, `|` and newlines, heredoc bodies removed."""
+    return [s.strip() for s in SEGMENT_SPLIT.split(HEREDOC.sub(" ", command)) if s.strip()]
+
+
+def command_parts(named: str) -> list[str]:
+    """The checks a named command (a `Done means` or `BY:` span) consists of, each to be matched on its own.
+
+    Split on `&&`, `||`, `;` and newlines; a pipeline counts by its head (`pytest | tail` is `pytest`); a part
+    that only changes directory (`cd scripts`) is no check and drops out.
+    """
+    parts: list[str] = []
+    for part in PART_SPLIT.split(HEREDOC.sub(" ", named)):
+        head = PIPE.split(part, maxsplit=1)[0].strip()
+        core = core_tokens(head)
+        if core and core[0] not in DIRECTORY_CHANGE:
+            parts.append(head)
+    return parts
+
+
+def runs_command(call: str, named: str) -> bool:
+    """Whether a shell call runs one named command (one of `command_parts`).
+
+    Some segment of the call must start with the same program as the named command and carry every other core
+    token of it (`--x=y` in the call counts as x and y). A call that merely names the file - `ruff check
+    tests/x.py`, `git add tests/x.py`, `cat tests/x.py` - is a different program, so it neither backs a run of
+    `python tests/x.py` nor, failing, counts as one.
+    """
+    want = core_tokens(named)
+    if not want:
+        return False
+    for segment in call_segments(call):
+        have = core_tokens(segment)
+        if not have or have[0] != want[0]:
+            continue
+        keys = {token_key(piece) for raw in segment.split() for piece in raw.split("=")} | set(have)
+        if all(token in keys for token in want[1:]):
+            return True
+    return False
 
 
 def named_commands(value: str) -> list[str]:
@@ -639,29 +719,59 @@ def named_commands(value: str) -> list[str]:
     return [head] if head else []
 
 
+def is_static(command: str) -> bool:
+    """A command whose every check is a lint, type or format check (`ruff check`, `npm run lint`, `go vet`)."""
+    verdicts: list[bool] = []
+    for segment in call_segments(command):
+        bare = re.sub(r"^npx\s+", "", RUNNER_PREFIX.sub("", ENV_PREFIX.sub("", segment)), flags=re.IGNORECASE)
+        if STATIC_TOOL.match(bare):
+            verdicts.append(True)
+            continue
+        kinds = {kind for _, kind in classify(segment)}
+        if kinds:
+            verdicts.append(kinds <= STATIC_KINDS)
+    return bool(verdicts) and all(verdicts)
+
+
 def static_only(commands: list[str]) -> bool:
     """Every command is a lint, type or format check - nothing that exercises behaviour."""
-    kinds = [[kind for _, kind in classify(command)] for command in commands]
-    return bool(kinds) and all(found and set(found) <= STATIC_KINDS for found in kinds)
+    return bool(commands) and all(is_static(command) for command in commands)
+
+
+def brief_text(path: Path | None) -> str:
+    """The agent's brief: the first user record of its transcript ("" when there is none)."""
+    if path is None:
+        return ""
+    for record in iter_records(path):
+        message = record.get("message")
+        if record.get("type") == "user" and isinstance(message, dict):
+            return _text_of(message.get("content"))
+    return ""
 
 
 def contract_brief(path: Path | None) -> bool:
     """Whether the agent's brief - the first user record of its transcript - carries DONE MEANS and VALIDATION."""
-    if path is None:
-        return False
-    for record in iter_records(path):
-        message = record.get("message")
-        if record.get("type") == "user" and isinstance(message, dict):
-            brief = _text_of(message.get("content"))
-            return all(field_re.search(brief) for field_re in CONTRACT_FIELDS)
-    return False
+    brief = brief_text(path)
+    return bool(brief) and all(field_re.search(brief) for field_re in CONTRACT_FIELDS)
 
 
-def decide_verdict(message: str, evidence: Evidence, role: str, briefed: bool) -> str | None:
-    """Block reason for a verdict that overstates what ran (rules D-F), or None."""
+def static_predicate(text: str) -> bool:
+    """Whether a text's `DONE MEANS:` line names checks, all of them static: then a static BY: can verify it."""
+    done_means = DONE_MEANS_LINE.search(text)
+    named = named_commands(done_means.group(1)) if done_means else []
+    predicate = [c for c in named if classify(c) or is_static(c)]
+    return bool(predicate) and static_only(predicate)
+
+
+def decide_verdict(message: str, evidence: Evidence, role: str, briefed: bool, brief: str = "") -> str | None:
+    """Block reason for a verdict that overstates what ran (rules D-F), or None.
+
+    D and E judge any report that carries a VERDICT line; F (no VERDICT at all) only an `implement` whose
+    brief carried the contract. `brief` is that brief's text: its DONE MEANS counts for E like the report's.
+    """
     found = list(VERDICT_LINE.finditer(message))
     if not found:
-        if role.rsplit(":", 1)[-1].lower() == VERDICT_ROLE and briefed and not MISSING_RETURN.match(message):
+        if role.rsplit(":", 1)[-1].lower() == VERDICT_ROLE and briefed and not MISSING_RETURN.search(message):
             return (
                 "Your report ends without a verdict. Close it with two lines:\n"
                 "  VERDICT: VERIFIED | NOT VERIFIED | INCONCLUSIVE\n"
@@ -680,17 +790,14 @@ def decide_verdict(message: str, evidence: Evidence, role: str, briefed: bool) -
             "VERDICT: VERIFIED names no run. Add `BY: <the exact command whose run backs it>`, or change the "
             "verdict to NOT VERIFIED or INCONCLUSIVE."
         )
-    done_means = DONE_MEANS_LINE.search(message)
-    predicate = [c for c in named_commands(done_means.group(1)) if classify(c)] if done_means else []
-    if static_only(commands) and not (predicate and static_only(predicate)):
+    if static_only(commands) and not (static_predicate(message) or static_predicate(brief)):
         return (
             f"VERDICT: VERIFIED rests only on static checks ({'; '.join(commands)}). Lint, type and format checks "
             "cannot verify behaviour: run the check that exercises it (the tests, the predicate's own command) and "
             "name that in BY:, or change the verdict to NOT VERIFIED or INCONCLUSIVE."
         )
-    for command in commands:
-        core = core_tokens(command)
-        matching = [call for call in evidence.calls if runs_command(call.command, core)]
+    for part in (part for command in commands for part in command_parts(command)):
+        matching = [call for call in evidence.calls if runs_command(call.command, part)]
         if matching and matching[-1].ok:
             continue
         why = (
@@ -699,7 +806,7 @@ def decide_verdict(message: str, evidence: Evidence, role: str, briefed: bool) -
             else "no run of it is in your transcript."
         )
         return (
-            f"VERDICT: VERIFIED is backed BY `{command}`, but {why}\n"
+            f"VERDICT: VERIFIED is backed BY `{part}`, but {why}\n"
             "Run it now and report what it showed, or change the verdict to NOT VERIFIED or INCONCLUSIVE."
         )
     return None
@@ -874,10 +981,11 @@ def main() -> int:
     if reason is None:
         role = event.get("agent_type")
         try:
-            briefed = contract_brief(transcript)
+            brief = brief_text(transcript)
         except OSError:
-            briefed = False
-        reason = decide_verdict(message, evidence, role if isinstance(role, str) else "", briefed)
+            brief = ""
+        briefed = bool(brief) and all(field_re.search(brief) for field_re in CONTRACT_FIELDS)
+        reason = decide_verdict(message, evidence, role if isinstance(role, str) else "", briefed, brief)
     if reason is None:
         return 0
     print(f"Evidence check failed ({event.get('agent_type', 'subagent')}).\n{reason}", file=sys.stderr)
