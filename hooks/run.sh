@@ -25,18 +25,30 @@ set -u
 script="$1"
 shift
 
-if timeout --version >/dev/null 2>&1; then
-    have_timeout=1
-else
-    have_timeout=0
-fi
+# No external tool is trusted by name: System32 carries its own timeout.exe and sort.exe, and a PATH
+# that puts it before /usr/bin hands those over. coreutils `timeout` is taken from PATH only if it
+# answers --version, else from /usr/bin; the version order below is done in bash.
+timeout_cmd=""
+for t in timeout /usr/bin/timeout; do
+    if "$t" --version >/dev/null 2>&1; then
+        timeout_cmd="$t"
+        break
+    fi
+done
 
 works() {
-    if [ "$have_timeout" = 1 ]; then
-        timeout 3 "$1" -c "import sys" </dev/null >/dev/null 2>&1
+    if [ -n "$timeout_cmd" ]; then
+        "$timeout_cmd" 3 "$1" -c "import sys" </dev/null >/dev/null 2>&1
     else
         "$1" -c "import sys" </dev/null >/dev/null 2>&1
     fi
+}
+
+# minor <path>: the minor version in .../pythoncore-3.<minor>[...]/python.exe, 0 when unreadable.
+minor() {
+    local rest="${1##*/pythoncore-3.}"
+    rest="${rest%%[!0-9]*}"
+    echo "${rest:-0}"
 }
 
 if [ -n "${LOST_MARY_PYTHON:-}" ] && works "$LOST_MARY_PYTHON"; then
@@ -48,14 +60,24 @@ if [ -n "${LOCALAPPDATA:-}" ] && command -v cygpath >/dev/null 2>&1; then
     roots+=("$(cygpath -u "$LOCALAPPDATA" 2>/dev/null)")
 fi
 if [ -n "${USERNAME:-}" ]; then
-    roots+=("/c/Users/$USERNAME/AppData/Local")  # the real profile, when the sandbox redirects LOCALAPPDATA
+    # The real profile, when the sandbox redirects LOCALAPPDATA. A guess: it assumes the profile is
+    # C:\Users\<name>, which a moved or renamed profile breaks - then the PATH probes below decide.
+    roots+=("/c/Users/$USERNAME/AppData/Local")
 fi
 for root in ${roots[@]+"${roots[@]}"}; do
-    # Read into an array: a `while read` loop would take the hook payload's stdin away from the exec.
+    # A glob, not `ls | sort`: no pipe, so the hook payload's stdin stays with the exec.
     candidates=()
-    while IFS= read -r line; do
-        candidates+=("$line")
-    done < <(ls -d "$root"/Python/pythoncore-3*/python.exe 2>/dev/null | sort -rV)
+    for found in "$root"/Python/pythoncore-3*/python.exe; do
+        [ -e "$found" ] || continue
+        # Insert newest minor first (3.14 before 3.9): a lexical sort would put 3.9 first.
+        i=${#candidates[@]}
+        candidates+=("$found")
+        while [ "$i" -gt 0 ] && [ "$(minor "${candidates[$((i - 1))]}")" -lt "$(minor "$found")" ]; do
+            candidates[i]="${candidates[$((i - 1))]}"
+            i=$((i - 1))
+        done
+        candidates[i]="$found"
+    done
     for candidate in ${candidates[@]+"${candidates[@]}"}; do
         if [ -x "$candidate" ] && works "$candidate"; then
             exec "$candidate" "$script" "$@"

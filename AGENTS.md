@@ -169,7 +169,10 @@ saying why it is what it is. Before adding one:
   `$LOST_MARY_PYTHON`, the current user's `pythoncore-3*` directories (newest
   first), then `python3` and `python`, each probe capped at 3 s. The shims
   went last on 2026-12-07: under the sandbox's redirected profile they hang
-  rather than fail, and every hook sat on them until its own timeout. When a
+  rather than fail, and every hook sat on them until its own timeout. The
+  order reaches every plugin user, not only the eval: a machine whose
+  `python3` is a virtualenv or a pinned interpreter now runs the hooks on its
+  newest `pythoncore-3*` instead - set `$LOST_MARY_PYTHON` to keep it. When a
   with-arm transcript shows `hook_non_blocking_error` on every Stop, a
   `hook_response` with `outcome: cancelled`, or a `hook_no_verdict` notice,
   the hooks are not (all) running and the reading measures agents only.

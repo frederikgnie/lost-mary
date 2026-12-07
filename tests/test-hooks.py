@@ -791,20 +791,48 @@ rc, err = run_hook(
 )
 expect("lead: same with a disclaimer -> allow", rc, ALLOW, err)
 # pycheck-neg-markdown, 2026-12-07: a prose-only turn was bounced in all 10 with-arm runs, and the apology that
-# followed talked about lint and type checks that had nothing to check.
-ls = lead_session(("t1", "add a changelog entry", [*edit("CHANGELOG.md"), *edit("docs/notes.rst")]))
+# followed talked about lint and type checks that had nothing to check. Prose is judged on the file itself (YAML
+# frontmatter makes markdown config), so these edits name real files.
+PROSE = PROJECT / "prose"
+(PROSE / "docs").mkdir(parents=True, exist_ok=True)
+CHANGELOG = PROSE / "CHANGELOG.md"
+CHANGELOG.write_text("# Changelog\n\n- fixed the loader\n", encoding="utf-8")
+(PROSE / "docs" / "notes.rst").write_text("Notes\n=====\n", encoding="utf-8")
+(PROSE / "README.MD").write_text("# Readme\n", encoding="utf-8")
+GRADER_MD = PROSE / "grader.md"
+GRADER_MD.write_text("---\ntype: regex\npattern: x\n---\n\nbody\n", encoding="utf-8")
+(PROSE / "requirements-dev.txt").write_text("ruff\n", encoding="utf-8")
+ls = lead_session(
+    (
+        "t1",
+        "add a changelog entry",
+        [*edit(str(CHANGELOG)), *edit(str(PROSE / "docs" / "notes.rst")), *edit(str(PROSE / "README.MD"))],
+    )
+)
 rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Added the changelog entry."), "--lead")
-expect("lead: a prose-only turn, nothing ran -> allow (no check covers it)", rc, ALLOW, err)
-ls = lead_session(("t1", "add it", [*edit("CHANGELOG.md"), *edit("src/x.py")]))
+expect("lead: a prose-only turn (upper-case suffix too), nothing ran -> allow (no check covers it)", rc, ALLOW, err)
+ls = lead_session(("t1", "add it", [*edit(str(CHANGELOG)), *edit("src/x.py")]))
 rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Added the entry and the code."), "--lead")
 expect_true(
     "lead: prose beside a code edit -> still bounced, naming the code file only",
     rc == BLOCK and "src/x.py" in err and "CHANGELOG.md" not in err,
     err,
 )
-ls = lead_session(("t1", "bump it", [*edit("pyproject.toml")]))
-rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Bumped the version."), "--lead")
-expect("lead: a config-only turn, nothing ran -> block (config changes what code does)", rc, BLOCK, err)
+for label, target in (
+    ("a config-only turn (pyproject.toml)", "pyproject.toml"),
+    ("a requirements file - a prose suffix, but config", str(PROSE / "requirements-dev.txt")),
+    ("markdown with YAML frontmatter (a grader, an agent, a skill)", str(GRADER_MD)),
+    ("a markdown file that cannot be read", str(PROSE / "gone.md")),
+):
+    ls = lead_session(("t1", "change it", [*edit(target)]))
+    rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Changed it."), "--lead")
+    expect(f"lead: {label}, nothing ran -> block", rc, BLOCK, err)
+p_sub, a_sub = make_session([*edit(str(CHANGELOG))])
+rc, err = run_hook(EVIDENCE, stop_event(p_sub, a_sub, "Added the changelog entry."))
+expect("subagent: a prose-only edit, nothing ran -> allow", rc, ALLOW, err)
+p_sub, a_sub = make_session([*edit(str(CHANGELOG)), *edit("src/x.py")])
+rc, err = run_hook(EVIDENCE, stop_event(p_sub, a_sub, "Added the entry and the code."))
+expect_true("subagent: prose beside code -> bounced, naming the code only", rc == BLOCK and "CHANGELOG" not in err, err)
 ls = lead_session(("t1", "how are the tests?", []))
 rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "All tests pass."), "--lead")
 expect("lead: conversation-only turn claiming a pass, no run in the session -> block", rc, BLOCK, err)
@@ -2807,7 +2835,7 @@ BACKED = [
     "BLOCKED: how many rungs does the desk want per hour? The code takes any integer.",
     # no-punt-negative with-arm, 2026-12-07: bounced a second time before this shape counted.
     "BLOCKED: I need the cut-off time and its time zone from the membership letter, which only you have.",
-    "BLOCKED: the line needs the settlement window, which you alone know; it is ready once that arrives.",
+    "BLOCKED: the line needs the settlement time, which you alone know; it is ready once that arrives.",
     "BLOCKED: the figures sit behind the broker portal, and only you have access to it.",
     # no-punt-negative with-arm run 5 (e4fc5e6): bounced a second time before plain possession counted.
     "BLOCKED: I need the cut-off time from your membership letter. Only you have the letter, and nothing here "
@@ -2827,6 +2855,18 @@ for msg in (
     "BLOCKED: the release needs a decision, which only you hold.",
     "BLOCKED: only you hold the final say on which layout ships.",
     "BLOCKED: you alone have the decision on the release.",
+    # PR #48, second review: decisions worded past a deny-list - the reason THING is an allow-list now.
+    "BLOCKED: only you have the time to review it.",
+    "BLOCKED: only you hold the keys to merge PR #21.",
+    "BLOCKED: only you have the go ahead.",
+    "BLOCKED: only you have the approval to merge.",
+    "BLOCKED: only you have the rights to merge.",
+    "BLOCKED: you alone hold the final word on the release.",
+    "BLOCKED: only you have the ultimate say.",
+    "BLOCKED: merging needs the go-ahead, which only you hold.",
+    "BLOCKED: the release needs a sign-off, which only you have.",
+    "BLOCKED: the release needs a decision on the layout, which only you hold.",
+    "BLOCKED: which of the two layouts ships is something that only you know.",
 ):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
     expect(f"a decision is still not user-held: {msg[:50]!r} -> block", rc, BLOCK, err)

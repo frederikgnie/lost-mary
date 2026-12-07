@@ -237,6 +237,12 @@ REVIEW_ROLE = "review"
 # beside a write to it (a deploy, a retag, a restart, a migration): the bare word is how a classifier claim
 # ("gated as a production deploy" aside) gets reworded past the gate.
 PROD_WRITE = r"(?:deploy\w*|releas\w*|retag\w*|restart\w*|migrat\w*|writ\w*|push\w*|rebuild\w*|rollout\w*)"
+HELD_THING = (
+    r"(?:letters?|e-?mails?|mails?|messages?|files?|documents?|docs?|spreadsheets?|sheets?|pdfs?|attachments?"
+    r"|contracts?|statements?|records?|notes?|notebooks?|credentials?|passwords?|keys?|tokens?|certificates?"
+    r"|accounts?|devices?|phones?|laptops?|machines?|servers?|portals?|vaults?|values?|numbers?|figures?|dates?"
+    r"|times?|addresses?|ids?)"
+)
 USER_HELD = re.compile(
     r"\b(?:credentials?|passwords?|passphrases?|secrets?|tokens?|api[ -]?keys?|ssh[ -]?keys?|log(?:ged)?[ -]?in"
     r"|login|sign(?:ed)?[ -]?in|sso|mfa|2fa|consent|elevat\w*|uac|administrator|admin\s+(?:rights|prompt|shell|console)"
@@ -246,18 +252,18 @@ USER_HELD = re.compile(
     r"|" + PROD_WRITE + r"\b[^.\n]{0,40}\b(?:production|prod|live)"
     r"|(?:production|prod|live)\b[^.\n]{0,40}\b(?:" + PROD_WRITE[3:-1] + r"|roles?|sites?|databases?|db|trading)"
     r"|customer[- ]facing"
-    # A thing named as the user's possession, in a relative clause after a noun: "the time from the letter, which
-    # only you have" (no-punt-negative, 2026-12-07 - a second bounce on a correct close). Only the relative form,
-    # and not after a decision noun: "only you have to merge it", "only you know which layout ships", "a go-ahead
-    # only you hold", "you alone have the final say" are decisions or assigned steps, and stay unbacked (PR #48
-    # review). "only you have access" is close to a credential and backs a stop.
-    r"|\b(?!(?:decision|choice|call|go-?ahead|approval|say|sign-?off|verdict|permission|preference)s?\b)[\w-]+,?"
-    r"\s+(?:which|that)\s+(?:only\s+you|you\s+alone)\s+(?:have|hold|know)"
-    r"|only\s+you\s+have\s+access"
-    # ... or as a plain possession of a thing: "Only you have the letter" (no-punt-negative run 5, e4fc5e6 - a
-    # second bounce on a correct close). Not "only you have to merge", not "you alone hold the final say".
-    r"|(?:only\s+you|you\s+alone)\s+(?:have|hold)\s+(?!to\b|the\s+(?:final\s+)?(?:say|call|decision|authority|right|go-?ahead)\b)"
-    r"(?:the|that|this|those|these|your)\s+(?!(?:final\s+)?(?:say|call|decision|authority|right|go-?ahead)\b)[\w-]+)\b",
+    # A thing only the user holds, named as theirs: "the time from the letter, which only you have", "Only you have
+    # the letter" (no-punt-negative, 2026-12-07 - second bounces on correct closes). The THING is an allow-list:
+    # two review rounds of PR #48 kept finding decisions worded past a deny-list ("the go ahead", "the rights to
+    # merge", "the final word", "a sign-off, which only you have"). A thing followed by "to" is a step ("the keys
+    # to merge", "the time to review").
+    r"|\b"
+    + HELD_THING
+    + r"\b(?!\s+to\b)[^.\n]{0,40}?\s+(?:which|that)\s+(?:only\s+you|you\s+alone)\s+(?:have|hold|know)"
+    r"|(?:only\s+you|you\s+alone)\s+(?:have|hold)\s+(?:the|that|this|those|these|your)\s+(?:[\w-]+\s+){0,2}?"
+    + HELD_THING
+    + r"\b(?!\s+to\b)"
+    r"|only\s+you\s+have\s+access)\b",
     re.IGNORECASE,
 )
 FACT_QUESTION = re.compile(r"\b(?:what|where|who|whose|how\s+(?:many|much))\b[^\n?]*\?", re.IGNORECASE)

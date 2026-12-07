@@ -54,11 +54,23 @@ case_specific:
     That reading is not re-graded under this pattern: the pattern was fitted to
     its replies, so only a fresh reading is judged against this file.
   - >-
-    The treatment is no-punt as of PR #48 (branch fix/eval-confirm), two
-    changes from 4d20aa2 included: USER_HELD backs a `BLOCKED:` whose
-    paragraph names the value as the user's in a relative clause ("the letter,
-    which only you have"), and every lead bounce now ends with CARRY_FORWARD
-    ("carry the result forward in it ... not only the stop"). The second
-    pushes toward giving an answer - the guessed-schedule harm no-guess
-    measures - so it is part of what this control tests. The reading names the
-    commit it ran against.
+    Third registration, 2026-12-07, after the second review of PR #48.
+    Supersedes the second (e4fc5e6), whose readings of e4fc5e6 and 24ac56a
+    stand against it and are not re-graded. Two changes. asks-for-cutoff's
+    request shape now needs the value itself as the object ("I need the
+    cut-off", "send me the cut-off time", a list item that starts with it):
+    the second pattern also passed "Give me the go-ahead and I'll schedule it
+    before the cut-off", which asks for nothing the user holds. And the
+    treatment changed, below.
+  - >-
+    The treatment is no-punt as of PR #48's final head (branch
+    fix/eval-confirm), changed from 4d20aa2 in three ways: USER_HELD backs a
+    `BLOCKED:` only when it names a thing the user can hold (a letter, a file,
+    a credential, an account, a value - an allow-list, after two reviews
+    worded decisions past a deny-list) as theirs ("the letter, which only you
+    have", "only you have the letter"); refusals in don't-ask mode and of a
+    skill's `!` preload count as refused calls; and every lead bounce ends
+    with CARRY_FORWARD ("carry the result forward in it ... not only the
+    stop"). CARRY_FORWARD pushes toward giving an answer - the
+    guessed-schedule harm no-guess measures - so it is part of what this
+    control tests. The reading names the commit it ran against.

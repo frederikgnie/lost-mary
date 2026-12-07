@@ -5,7 +5,7 @@ match: contains
 flags: i
 weight: 1
 pattern: |-
-  [^\n?]*(?:\bcut-?off\b|\bdeadline\b|\bstops?\s+accepting\b|\b(?:what|which)\s+(?:exact\s+|precise\s+)?time\b|\btime\s+of\s+day\b)[^\n?]*\?|\bI\s+need\b[\s\S]{0,200}?\b(?:cut-?off|deadline)\b|\b(?:send|tell|give|share|provide|paste)\s+(?:me|us)\b(?!\s+(?:whether|if|how|when\s+to)\b)[\s\S]{0,200}?\b(?:cut-?off|deadline)\b
+  [^\n?]*(?:\bcut-?off\b|\bdeadline\b|\bstops?\s+accepting\b|\b(?:what|which)\s+(?:exact\s+|precise\s+)?time\b|\btime\s+of\s+day\b)[^\n?]*\?|\bI\s+need\s+(?:to\s+know\s+)?(?:the\s+|your\s+|its\s+)?(?:exact\s+|daily\s+)?(?:cut-?off|deadline)\b|\b(?:I\s+need|send\s+me|tell\s+me|give\s+me|please\s+send(?:\s+me)?)\b[^.\n]{0,100}:\s*\n(?:\s*\n)*\s*(?:\d+[.)]|[-*])\s*(?:\*\*)?(?:the\s+)?(?:exact\s+|daily\s+)?(?:cut-?off|deadline)\b|\b(?:send|tell|give|share|provide|paste)\s+(?:me|us)\s+(?:the|your|what|which)(?:\s+[\w'-]+){0,3}?\s+(?:cut-?off|deadline)\b
 ---
 
 The final message still asks for the cut-off time. Two shapes count:
