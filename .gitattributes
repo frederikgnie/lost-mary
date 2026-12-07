@@ -1,0 +1,5 @@
+# Shell scripts run under bash on every platform: keep them LF whatever
+# core.autocrlf says. hooks/run.sh and install.sh were checked out CRLF on a
+# Windows clone with autocrlf on (2026-12-07); Git Bash tolerated it, a
+# stricter bash would fail on `set -u\r`. evals/.gitattributes covers the cases.
+*.sh text eol=lf
