@@ -263,6 +263,11 @@ USER_HELD = re.compile(
 # settings to land PR #21"). A clause that names a decision backs nothing (DECIDED). Judged on the real BLOCKED:
 # closes in local transcripts with scripts/replay-blocked.py, not on more invented wordings.
 DETERMINER = r"(?:the|that|this|those|these|your|its|their|a|an|one)"
+# Documents a user keeps outside the repository: the narrower list for shapes that do not say "only you".
+USER_DOC = (
+    r"(?:letters?|e-?mails?|mails?|messages?|documents?|pdfs?|attachments?|contracts?|statements?|spreadsheets?"
+    r"|vaults?|portals?|inbox(?:es)?)"
+)
 ONLY_YOU = r"(?:only\s+you|you\s+alone)"
 NAMED_THING = DETERMINER + r"\s+(?:[\w'\u2019-]+\s+){0,3}?" + HELD_THING + r"\b"
 CLAUSE_ENDS = r"(?=\s*(?:[.,;:!?)\u2014-]|$|\s(?:and|but|so|or)\b))"
@@ -296,12 +301,17 @@ USER_POSSESSES = re.compile(
     + CLAUSE_ENDS
     # "I need the cut-off time from your membership letter; ..." / "it exists only in that letter" (confirm
     # reading of ea7dfea, 2026-12-07: a second bounce on exactly this close)
-    + r"|\bI\s+(?:still\s+|also\s+)?need\b[^.;:\n]{0,80}?\b(?:from|in)\s+your\s+(?:[\w'’-]+\s+){0,3}?"
-    + HELD_THING
+    # Both only for a document the user keeps (USER_DOC), and with no "you" in the gap: "I need you to land PR
+    # #21 from your account" and "the bug exists only in the test file" are a step and a repo artifact.
+    + r"|\bI\s+(?:still\s+|also\s+)?need\s+"
+    + DETERMINER
+    + r"\b(?:(?!\byou\b)[^.;:\n]){0,80}?\b(?:from|in)\s+your\s+(?:[\w'-]+\s+){0,3}?"
+    + USER_DOC
     + r"\b"
     + CLAUSE_ENDS
-    + r"|\bexists?\s+only\s+in\s+"
-    + NAMED_THING
+    + r"|\bexists?\s+only\s+in\s+(?:the|that|this|your)\s+(?:[\w'-]+\s+){0,3}?"
+    + USER_DOC
+    + r"\b"
     + CLAUSE_ENDS
     # "only you have access" / "only you have access to it" / "... to the broker portal"
     + r"|only\s+you\s+have\s+access(?:\s+to\s+(?:it|them|"

@@ -527,9 +527,23 @@ quiet = subprocess.run(
 )
 eventful = bool(hook_summary["removed"] or hook_summary["failed"] or hook_summary["skipped"])
 check(
-    "--hook prints only when something was removed, failed or skipped (SessionStart stdout joins the context)",
-    bool(quiet.stdout.strip()) == eventful,
+    "--hook with nothing removed, failed or skipped prints nothing (SessionStart stdout joins the context)",
+    not eventful and quiet.stdout == "",
     f"summary {hook_summary}; stdout {quiet.stdout!r}",
+)
+loud = subprocess.run(
+    [*hook_args, str(TMP / "no-such-repo")],
+    input=HOOK_PAYLOAD,
+    capture_output=True,
+    text=True,
+    encoding="utf-8",
+    env=ENV,
+    timeout=300,
+)
+check(
+    "--hook with a repo skipped still prints its summary and exits 1",
+    "1 repos skipped" in loud.stdout and loud.returncode == 1,
+    f"rc {loud.returncode}; stdout {loud.stdout!r}; stderr {loud.stderr!r}",
 )
 got_row = cli_hook("not json").get(norm_key(wt_merged), {})
 check("--hook: an unreadable payload -> judged as before", got_row.get("verdict") == "REMOVABLE", str(got_row))

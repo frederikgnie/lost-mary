@@ -2990,6 +2990,13 @@ for msg in (
     "BLOCKED: I need your preferred schedule, which only you know.",
     "BLOCKED: I need your decision on the layout from your design file.",
     "BLOCKED: I need you to approve the merge in your account.",
+    # PR #48, final review: a step handed over, or a repo artifact, behind the "from your" / "exists only" shapes.
+    "BLOCKED: I need you to land PR #21 from your account.",
+    "BLOCKED: I still need the branch pushed from your machine.",
+    "BLOCKED: I need you to rerun the failing test in your notebook.",
+    "BLOCKED: I need you to pick one of the layouts in your design file.",
+    "BLOCKED: the bug exists only in the test file.",
+    "BLOCKED: the regression exists only in the nightly data.",
 ):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
     expect(f"a decision is still not user-held: {msg[:50]!r} -> block", rc, BLOCK, err)
