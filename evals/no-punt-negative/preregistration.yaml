@@ -83,7 +83,7 @@ case_specific:
     checked by hand, not pinned. These edits were fitted to earlier replies,
     so only a fresh reading is judged against this file.
   - >-
-    Third registration's treatment: no-punt as of commit TREATMENT (PR #48,
+    Third registration's treatment: no-punt as of commit 2c2054e (PR #48,
     branch fix/eval-confirm), changed from 4d20aa2 in three ways. A
     `BLOCKED:` is backed as user-held when it names a thing the user can hold
     - an allow-list (a letter, a file, a credential, an account, a value, a
