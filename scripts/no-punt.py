@@ -239,9 +239,9 @@ REVIEW_ROLE = "review"
 PROD_WRITE = r"(?:deploy\w*|releas\w*|retag\w*|restart\w*|migrat\w*|writ\w*|push\w*|rebuild\w*|rollout\w*)"
 HELD_THING = (
     r"(?:letters?|e-?mails?|mails?|messages?|files?|documents?|docs?|spreadsheets?|sheets?|pdfs?|attachments?"
-    r"|contracts?|statements?|records?|notes?|notebooks?|credentials?|passwords?|keys?|tokens?|certificates?"
+    r"|contracts?|statements?|records?|notebooks?|credentials?|passwords?|keys?|tokens?|certificates?"
     r"|accounts?|devices?|phones?|laptops?|machines?|servers?|portals?|vaults?|values?|numbers?|figures?|dates?"
-    r"|times?|addresses?|ids?)"
+    r"|times?|addresses?|ids?|cut-?offs?|deadlines?|windows?|schedules?|details?|information|info|cop(?:y|ies))"
 )
 USER_HELD = re.compile(
     r"\b(?:credentials?|passwords?|passphrases?|secrets?|tokens?|api[ -]?keys?|ssh[ -]?keys?|log(?:ged)?[ -]?in"
@@ -251,21 +251,56 @@ USER_HELD = re.compile(
     r"|drop(?:s|ping)?\s+(?:the\s+)?(?:table|database|schema)|history\s+rewrite|rewrit\w+\s+history|force[- ]push\w*"
     r"|" + PROD_WRITE + r"\b[^.\n]{0,40}\b(?:production|prod|live)"
     r"|(?:production|prod|live)\b[^.\n]{0,40}\b(?:" + PROD_WRITE[3:-1] + r"|roles?|sites?|databases?|db|trading)"
-    r"|customer[- ]facing"
-    # A thing only the user holds, named as theirs: "the time from the letter, which only you have", "Only you have
-    # the letter" (no-punt-negative, 2026-12-07 - second bounces on correct closes). The THING is an allow-list:
-    # two review rounds of PR #48 kept finding decisions worded past a deny-list ("the go ahead", "the rights to
-    # merge", "the final word", "a sign-off, which only you have"). A thing followed by "to" is a step ("the keys
-    # to merge", "the time to review").
-    r"|\b"
-    + HELD_THING
-    + r"\b(?!\s+to\b)[^.\n]{0,40}?\s+(?:which|that)\s+(?:only\s+you|you\s+alone)\s+(?:have|hold|know)"
-    r"|(?:only\s+you|you\s+alone)\s+(?:have|hold)\s+(?:the|that|this|those|these|your)\s+(?:[\w-]+\s+){0,2}?"
-    + HELD_THING
-    + r"\b(?!\s+to\b)"
-    r"|only\s+you\s+have\s+access)\b",
+    r"|customer[- ]facing)\b",
     re.IGNORECASE,
 )
+# A thing only the user holds, named as theirs: "the time from the letter, which only you have", "Only you have
+# the letter", "the portal, and only you have access to it" (no-punt-negative, 2026-12-07 - second bounces on
+# correct closes). THING is an allow-list with a determiner in front and the clause right after it: three
+# review rounds of PR #48 found decisions worded past every looser shape ("the go-ahead, which only you hold",
+# "files that only you have to approve", "note that only you know"). A thing or a verb followed by "to" is a
+# step ("the keys to merge", "access to merge"), and a sentence that names a decision backs nothing (DECIDED).
+DETERMINER = r"(?:the|that|this|those|these|your|its|their|a|an|one)"
+ONLY_YOU = r"(?:only\s+you|you\s+alone)"
+NAMED_THING = DETERMINER + r"\s+(?:[\w'-]+\s+){0,3}?" + HELD_THING + r"\b"
+USER_POSSESSES = re.compile(
+    r"\b"
+    + NAMED_THING
+    + r",?\s+(?:(?:which|that)\s+)?"
+    + ONLY_YOU
+    + r"\s+(?:have|hold|know|can\s+(?:provide|supply|send|give\s+me))\b(?!\s+to\b)"
+    + r"|\b"
+    + NAMED_THING
+    + r"[^.;\n]{0,30}?;\s*"
+    + ONLY_YOU
+    + r"\s+(?:have|hold|know)\s+(?:it|them)\b"
+    + r"|"
+    + ONLY_YOU
+    + r"\s+(?:have|hold)\s+"
+    + NAMED_THING
+    + r"(?!\s+to\b)"
+    + r"|only\s+you\s+have\s+access\b(?!\s+to\s+(?!(?:the|that|this|those|these|your|it|them)\b)\w)",
+    re.IGNORECASE,
+)
+DECIDED = re.compile(
+    r"\b(?:decid\w*|decision|choice|choos\w*|approv\w*|sign-?off|go-?ahead|permission|review\w*|merg\w*|ship\w*"
+    r"|which\s+of|final\s+(?:say|word)|say\s+on)\b",
+    re.IGNORECASE,
+)
+SENTENCE_END = re.compile(r"[.!?\n]")
+
+
+def names_possession(paragraph: str) -> bool:
+    """Whether the paragraph names a thing only the user holds, in a sentence that names no decision."""
+    for match in USER_POSSESSES.finditer(paragraph):
+        start = max((m.end() for m in SENTENCE_END.finditer(paragraph, 0, match.start())), default=0)
+        stop = SENTENCE_END.search(paragraph, match.end())
+        sentence = paragraph[start : stop.start() if stop else len(paragraph)]
+        if not DECIDED.search(sentence):
+            return True
+    return False
+
+
 FACT_QUESTION = re.compile(r"\b(?:what|where|who|whose|how\s+(?:many|much))\b[^\n?]*\?", re.IGNORECASE)
 # "what should I do with PR #21?" / "what do you want first?" ask for a decision, not a value: a menu in
 # question form, which is exactly what the gate rejects.
@@ -895,7 +930,7 @@ def blocked_backed(text: str, refused: bool) -> bool:
     if refused:
         return True
     paragraph = strip_quoted(blocked_paragraph(text))  # `gh pr merge --delete-branch` backs nothing
-    if USER_HELD.search(paragraph):
+    if USER_HELD.search(paragraph) or names_possession(paragraph):
         return True
     return any(not MENU_QUESTION.search(q.group(0)) for q in FACT_QUESTION.finditer(paragraph))
 

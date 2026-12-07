@@ -201,8 +201,9 @@ DONE_MEANS_LINE = re.compile(r"(?m)^[ \t>*_`-]*DONE MEANS[*_`]*\s*:(.*)$")
 BACKTICK_SPAN = re.compile(r"`([^`\n]+)`")
 BY_SPLIT = re.compile(r"\s+(?:->|=>|\u2192|-\s|\()")  # `BY: pytest -q -> 12 passed` names `pytest -q`
 STATIC_KINDS = frozenset({"lint", "type"})
-DOC_SUFFIXES = (".md", ".markdown", ".rst", ".txt", ".adoc")  # prose: no check covers it (see needs_validation)
-CONFIG_TEXT = re.compile(r"(?:requirements|constraints)[\w.-]*\.txt$|cmakelists\.txt$")  # a prose suffix, but config
+DOC_SUFFIXES = (".md", ".markdown", ".rst", ".adoc")  # prose: no check covers it (see needs_validation)
+# Directories whose files tests read, whatever their suffix: golden output, snapshots, doctest files.
+TEST_DATA_DIR = re.compile(r"(?:^|/)(?:tests?|testdata|test_data|fixtures|snapshots|__snapshots__|golden)/")
 # Static checks `classify` files under "test" (a runner's script name) or does not know: they cannot verify
 # behaviour either. Matched on a segment after its env/runner prefix, a path before the tool allowed.
 STATIC_TOOL = re.compile(
@@ -860,21 +861,23 @@ def needs_validation(paths: list[str]) -> list[str]:
     `pycheck-neg-markdown` (2026-12-07, 10 runs per arm): a turn that only wrote CHANGELOG.md was bounced for
     running no validation in every with-arm run, and the apology that followed talked about lint and type checks
     that had nothing to check - 0/10 on the control's no-checker-talk against 10/10 without the plugin. Config
-    (`.json`, `.toml`, `.yaml`) still counts: it changes what code does. So does prose-suffixed config (PR #48
-    review): `requirements*.txt`, `constraints*.txt`, `CMakeLists.txt`, and markdown that opens with YAML
-    frontmatter - agents, skills, eval graders, which tools parse and tests compile. A file that cannot be read
-    counts, so the exemption can only ever be narrower than the bounce.
+    (`.json`, `.toml`, `.yaml`) still counts: it changes what code does. So does prose-shaped config (PR #48
+    reviews): `.txt` is not prose at all - requirements, constraints, CMakeLists, runtime.txt, meson options,
+    pytest's `test*.txt` doctests and golden files all use it - nor is anything under a test-data directory, nor
+    markdown that opens with YAML frontmatter (agents, skills, eval graders, which tools parse and tests compile;
+    a UTF-8 BOM in front does not hide it). A file that cannot be read counts, so the exemption can only ever be
+    narrower than the bounce.
     """
     return [p for p in paths if not is_prose(p)]
 
 
 def is_prose(path: str) -> bool:
-    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    if not name.endswith(DOC_SUFFIXES) or CONFIG_TEXT.match(name):
+    posix = path.replace("\\", "/").lower()
+    if not posix.endswith(DOC_SUFFIXES) or TEST_DATA_DIR.search(posix):
         return False
-    if name.endswith((".md", ".markdown")):
+    if posix.endswith((".md", ".markdown")):
         try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
+            with open(path, encoding="utf-8-sig", errors="replace") as handle:
                 return handle.read(4).rstrip("\r\n") != "---"
         except OSError:
             return False

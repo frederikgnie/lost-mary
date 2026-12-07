@@ -30,7 +30,7 @@ shift
 # answers --version, else from /usr/bin; the version order below is done in bash.
 timeout_cmd=""
 for t in timeout /usr/bin/timeout; do
-    if "$t" --version >/dev/null 2>&1; then
+    if "$t" --version </dev/null >/dev/null 2>&1; then
         timeout_cmd="$t"
         break
     fi

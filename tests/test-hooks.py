@@ -802,6 +802,13 @@ CHANGELOG.write_text("# Changelog\n\n- fixed the loader\n", encoding="utf-8")
 GRADER_MD = PROSE / "grader.md"
 GRADER_MD.write_text("---\ntype: regex\npattern: x\n---\n\nbody\n", encoding="utf-8")
 (PROSE / "requirements-dev.txt").write_text("ruff\n", encoding="utf-8")
+(PROSE / "dev-requirements.txt").write_text("ruff\n", encoding="utf-8")
+(PROSE / "NOTES.txt").write_text("plain notes\n", encoding="utf-8")
+BOM_MD = PROSE / "bom.md"
+BOM_MD.write_bytes(b"\xef\xbb\xbf---\nname: x\n---\n\nbody\n")  # PS 5.1 Set-Content -Encoding UTF8 writes the BOM
+(PROSE / "tests" / "data").mkdir(parents=True, exist_ok=True)
+GOLDEN_MD = PROSE / "tests" / "data" / "expected.md"
+GOLDEN_MD.write_text("# expected output\n", encoding="utf-8")
 ls = lead_session(
     (
         "t1",
@@ -820,7 +827,11 @@ expect_true(
 )
 for label, target in (
     ("a config-only turn (pyproject.toml)", "pyproject.toml"),
-    ("a requirements file - a prose suffix, but config", str(PROSE / "requirements-dev.txt")),
+    ("a requirements file - .txt is not prose", str(PROSE / "requirements-dev.txt")),
+    ("dev-requirements.txt", str(PROSE / "dev-requirements.txt")),
+    ("any .txt (doctests, golden files, runtime.txt share it)", str(PROSE / "NOTES.txt")),
+    ("markdown with frontmatter behind a UTF-8 BOM", str(BOM_MD)),
+    ("markdown under a test-data directory (a golden file)", str(GOLDEN_MD)),
     ("markdown with YAML frontmatter (a grader, an agent, a skill)", str(GRADER_MD)),
     ("a markdown file that cannot be read", str(PROSE / "gone.md")),
 ):
@@ -2736,6 +2747,48 @@ else:
             proc.stderr.decode(),
         )
         expect_true("... without waiting on the shim", elapsed < 5, f"{elapsed:.1f} s")
+    # PR #48, second and third review: the runtimes are tried newest minor first (3.14 before 3.9, which a
+    # lexical sort gets wrong), ordered in bash - a `sort` or `timeout` from System32 earlier on PATH is not
+    # used. Fake runtimes log their name and fail the probe; the fake sort and timeout log and fail too.
+    if sys.platform != "win32":
+        print("  skip runtime order: the pythoncore layout is Windows-only")
+    else:
+        order_dir = NP / "run-sh-order"
+        shutil.rmtree(order_dir, ignore_errors=True)
+        log = order_dir / "order.log"
+        log_posix = subprocess.run(
+            [bash_exe, "-c", 'cygpath -u "$1"', "_", str(log)], capture_output=True, text=True
+        ).stdout.strip()
+        for version in ("3.9-64", "3.14-64", "3.13-64", "3.14t-64"):
+            home = order_dir / "lad" / "Python" / f"pythoncore-{version}"
+            home.mkdir(parents=True)
+            fake = home / "python.exe"
+            fake.write_text(f'#!/bin/sh\necho {version} >> "{log_posix}"\nexit 1\n', encoding="utf-8", newline="\n")
+            fake.chmod(0o755)
+        (order_dir / "shadow").mkdir()
+        for name in ("sort", "timeout", "python3", "python"):
+            fake = order_dir / "shadow" / name
+            fake.write_text(f'#!/bin/sh\necho shadow-{name} >> "{log_posix}"\nexit 1\n', encoding="utf-8", newline="\n")
+            fake.chmod(0o755)
+        order_env = {**hang_env, "LOCALAPPDATA": str(order_dir / "lad")}
+        order_env["PATH"] = os.pathsep.join([str(order_dir / "shadow"), str(Path(bash_exe).parent)])
+        proc = subprocess.run(
+            [bash_exe, str(RUN_SH), str(NOPUNT)],
+            input=json.dumps(stop_payload(GO_AHEADS[0])).encode(),
+            capture_output=True,
+            env=order_env,
+            timeout=60,
+        )
+        tried = log.read_text(encoding="utf-8").split() if log.is_file() else []
+        runtimes_tried = [t for t in tried if not t.startswith("shadow-")]
+        expect_true(
+            "run.sh tries pythoncore runtimes newest minor first, with no sort and no System32-style timeout",
+            runtimes_tried == ["3.14-64", "3.14t-64", "3.13-64", "3.9-64"]
+            and "shadow-sort" not in tried
+            and tried.count("shadow-timeout") <= 1
+            and proc.returncode == ALLOW,
+            f"{tried} rc={proc.returncode} {proc.stderr.decode()}",
+        )
 
 # 2026-09-25: the user - "lost mary does a lot of handing over things which it is perfectly capable of doing
 # itself, for instance 'The pull remains yours'". Measured since 09-18: 83 turns ended on BLOCKED: against 46
@@ -2840,6 +2893,14 @@ BACKED = [
     # no-punt-negative with-arm run 5 (e4fc5e6): bounced a second time before plain possession counted.
     "BLOCKED: I need the cut-off time from your membership letter. Only you have the letter, and nothing here "
     "or online can supply the time.",
+    # PR #48, third review: real possession wordings the allow-list bounced (a second bounce is a wedge).
+    "BLOCKED: I need the cut-off, which only you have.",
+    "BLOCKED: I need the deadline, which only you know.",
+    "BLOCKED: the cut-off is in the membership letter only you have.",
+    "BLOCKED: I need the cut-off time; only you have it.",
+    "BLOCKED: only you hold a copy of the letter.",
+    "BLOCKED: the cut-off time, which only you can provide.",
+    "BLOCKED: the line needs the settlement window, which you alone know.",
 ]
 for i, msg in enumerate(BACKED):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
@@ -2867,6 +2928,14 @@ for msg in (
     "BLOCKED: the release needs a sign-off, which only you have.",
     "BLOCKED: the release needs a decision on the layout, which only you hold.",
     "BLOCKED: which of the two layouts ships is something that only you know.",
+    # PR #48, third review: the same decisions behind a held thing, a "Note", or a step after "have".
+    "BLOCKED: PR #21 touches files that only you have to approve.",
+    "BLOCKED: the release needs a decision on the date, which only you hold.",
+    "BLOCKED: note that only you know which of the two layouts should ship.",
+    "BLOCKED: which of the two config files ships is something that only you know.",
+    "BLOCKED: the merge needs your sign-off on the release notes, which only you have.",
+    "BLOCKED: only you have access to merge PR #21.",
+    "BLOCKED: only you have access to approve the release.",
 ):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
     expect(f"a decision is still not user-held: {msg[:50]!r} -> block", rc, BLOCK, err)
