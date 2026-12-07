@@ -202,8 +202,14 @@ BACKTICK_SPAN = re.compile(r"`([^`\n]+)`")
 BY_SPLIT = re.compile(r"\s+(?:->|=>|\u2192|-\s|\()")  # `BY: pytest -q -> 12 passed` names `pytest -q`
 STATIC_KINDS = frozenset({"lint", "type"})
 DOC_SUFFIXES = (".md", ".markdown", ".rst", ".adoc")  # prose: no check covers it (see needs_validation)
-# Directories whose files tests read, whatever their suffix: golden output, snapshots, doctest files.
-TEST_DATA_DIR = re.compile(r"(?:^|/)(?:tests?|testdata|test_data|fixtures|snapshots|__snapshots__|golden)/")
+# Directories whose files tests read, whatever their suffix: golden output, snapshots, doctest files. Matched
+# on the path below the project (the hook's cwd), so a project that itself sits under C:/Users/me/tests/ keeps
+# the exemption; a path outside the project is matched whole, which can only bounce more.
+TEST_DATA_DIR = re.compile(
+    r"(?:^|/)(?:tests?|spec|testdata|test[-_]data|fixtures|__fixtures__|snapshots|__snapshots__|golden|expected)/"
+    r"|\.approved\.\w+$"
+)
+FRONTMATTER = ("---", "+++")  # YAML (Jekyll, skills, graders) and TOML (Hugo)
 # Static checks `classify` files under "test" (a runner's script name) or does not know: they cannot verify
 # behaviour either. Matched on a segment after its env/runner prefix, a path before the tool allowed.
 STATIC_TOOL = re.compile(
@@ -866,19 +872,25 @@ def needs_validation(paths: list[str]) -> list[str]:
     pytest's `test*.txt` doctests and golden files all use it - nor is anything under a test-data directory, nor
     markdown that opens with YAML frontmatter (agents, skills, eval graders, which tools parse and tests compile;
     a UTF-8 BOM in front does not hide it). A file that cannot be read counts, so the exemption can only ever be
-    narrower than the bounce.
+    narrower than the bounce. Known gap, accepted: a plain markdown file a test parses by its format (this
+    repository's tests read global-CLAUDE.md and ENFORCEMENT.md) passes as prose; the full suite before a merge
+    still catches it.
     """
     return [p for p in paths if not is_prose(p)]
 
 
 def is_prose(path: str) -> bool:
     posix = path.replace("\\", "/").lower()
-    if not posix.endswith(DOC_SUFFIXES) or TEST_DATA_DIR.search(posix):
+    try:
+        below = Path(path).resolve().relative_to(Path.cwd().resolve()).as_posix().lower()
+    except (OSError, ValueError):
+        below = posix
+    if not posix.endswith(DOC_SUFFIXES) or TEST_DATA_DIR.search(below):
         return False
     if posix.endswith((".md", ".markdown")):
         try:
             with open(path, encoding="utf-8-sig", errors="replace") as handle:
-                return handle.read(4).rstrip("\r\n") != "---"
+                return handle.readline().rstrip() not in FRONTMATTER
         except OSError:
             return False
     return True

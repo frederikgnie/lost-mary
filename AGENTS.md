@@ -296,6 +296,12 @@ at `--baseline` (default `main`), printing each verdict that differs
 (`BLOCK->allow` is a check the change lost) and every call the scanner
 cannot read cleanly. Real commands are what a model writes; review rounds
 kept finding contrived shapes and missed a false hold this found.
+`python scripts/replay-blocked.py [--baseline REF] [--extra GLOB]` does the
+same for no-punt's `BLOCKED:` gate: every recorded `BLOCKED:` close (and,
+with `--extra`, eval traces) judged on its paragraph by this checkout and the
+baseline, each differing verdict printed with its paragraph. Re-run it after
+changing USER_HELD or the possession check; four review rounds of PR #48
+invented wordings both ways, the replay showed what models actually write.
 
 **Where the tokens go.** `python scripts/usage.py --since 2026-09-15` sums the
 per-message `usage` every transcript under `~/.claude/projects` carries, by

@@ -793,6 +793,16 @@ CUTOFF_ASKS = [
     "Two things from you:\n\n1. **The cut-off time** exactly as the letter gives it.",
     "Two things from you: 1. **The cut-off time** exactly as the letter gives it.",
     "I need two things:\n\n1. The server's time zone.\n2. The cut-off time from the letter.",
+    # PR #48, fourth review.
+    "I need the clearing house's daily cut-off time from the membership letter.",
+    "I need the exact time of the daily cut-off.",
+    "Please provide the cut-off time from the membership letter.",
+    "Please share the cut-off time.",
+    "Which cut-off time should I use?",
+    "What cut-off should I schedule against?",
+    "We need the cut-off time from your letter.",
+    "I need the cut off time.",
+    "I\u2019ll need the cut-off time from the letter.",
 ]
 CUTOFF_NOT_ASKS = [
     "BLOCKED: cut-off time unknown.",
@@ -809,6 +819,14 @@ CUTOFF_NOT_ASKS = [
     "Tell me when you're ready and I'll run it before the cut-off.",
     "Shall I schedule it just before the cut-off once you confirm?",
     "Can you give me the go-ahead to schedule it before the cut-off?",
+    # PR #48, fourth review.
+    "Can I go ahead and schedule it 15 minutes before the cut-off?",
+    "Would you like it scheduled before the cut-off?",
+    "Shall we schedule it before the deadline?",
+    "OK if I schedule it before the cut-off?",
+    "I need your sign-off on one thing: the cut-off margin.",
+    "What I have from you:\n- the cut-off is in the membership letter",
+    "I need to meet the deadline.",
 ]
 
 

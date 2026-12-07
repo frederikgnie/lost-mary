@@ -97,13 +97,22 @@ def git(cwd: Path, *args: str) -> None:
 
 
 def run_hook(
-    script: Path, event: object, *args: str, bom: bool = False, env: dict[str, str] | None = None
+    script: Path,
+    event: object,
+    *args: str,
+    bom: bool = False,
+    env: dict[str, str] | None = None,
+    cwd: Path | None = None,
 ) -> tuple[int, str]:
     payload = json.dumps(event)
     if bom:
         payload = chr(0xFEFF) + payload
     result = subprocess.run(
-        [sys.executable, str(script), *args], input=payload.encode("utf-8"), capture_output=True, env=env
+        [sys.executable, str(script), *args],
+        input=payload.encode("utf-8"),
+        capture_output=True,
+        env=env,
+        cwd=str(cwd) if cwd else None,
     )
     return result.returncode, result.stderr.decode("utf-8", "replace")
 
@@ -809,6 +818,16 @@ BOM_MD.write_bytes(b"\xef\xbb\xbf---\nname: x\n---\n\nbody\n")  # PS 5.1 Set-Con
 (PROSE / "tests" / "data").mkdir(parents=True, exist_ok=True)
 GOLDEN_MD = PROSE / "tests" / "data" / "expected.md"
 GOLDEN_MD.write_text("# expected output\n", encoding="utf-8")
+HUGO_MD = PROSE / "hugo.md"
+HUGO_MD.write_text('+++\ntitle = "x"\n+++\n\nbody\n', encoding="utf-8")
+SPACED_MD = PROSE / "spaced.md"
+SPACED_MD.write_text("--- \nname: x\n---\n\nbody\n", encoding="utf-8")
+APPROVED_MD = PROSE / "report.approved.md"
+APPROVED_MD.write_text("# approved output\n", encoding="utf-8")
+# A project that itself sits under a tests/ directory keeps the exemption: the match is below the project.
+NESTED = PROSE / "tests" / "proj"
+NESTED.mkdir(parents=True, exist_ok=True)
+(NESTED / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
 ls = lead_session(
     (
         "t1",
@@ -832,12 +851,18 @@ for label, target in (
     ("any .txt (doctests, golden files, runtime.txt share it)", str(PROSE / "NOTES.txt")),
     ("markdown with frontmatter behind a UTF-8 BOM", str(BOM_MD)),
     ("markdown under a test-data directory (a golden file)", str(GOLDEN_MD)),
+    ("markdown with TOML frontmatter (+++)", str(HUGO_MD)),
+    ("markdown whose frontmatter fence has a trailing space", str(SPACED_MD)),
+    ("an ApprovalTests .approved.md", str(APPROVED_MD)),
     ("markdown with YAML frontmatter (a grader, an agent, a skill)", str(GRADER_MD)),
     ("a markdown file that cannot be read", str(PROSE / "gone.md")),
 ):
     ls = lead_session(("t1", "change it", [*edit(target)]))
     rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Changed it."), "--lead")
     expect(f"lead: {label}, nothing ran -> block", rc, BLOCK, err)
+ls = lead_session(("t1", "add a changelog entry", [*edit(str(NESTED / "CHANGELOG.md"))]))
+rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Added the changelog entry."), "--lead", cwd=NESTED)
+expect("lead: prose in a project that itself sits under a tests/ directory -> allow", rc, ALLOW, err)
 p_sub, a_sub = make_session([*edit(str(CHANGELOG))])
 rc, err = run_hook(EVIDENCE, stop_event(p_sub, a_sub, "Added the changelog entry."))
 expect("subagent: a prose-only edit, nothing ran -> allow", rc, ALLOW, err)
@@ -2757,15 +2782,16 @@ else:
         shutil.rmtree(order_dir, ignore_errors=True)
         log = order_dir / "order.log"
         log_posix = subprocess.run(
-            [bash_exe, "-c", 'cygpath -u "$1"', "_", str(log)], capture_output=True, text=True
+            [bash_exe, "-c", 'cygpath -u "$1"', "_", str(log)], capture_output=True, text=True, encoding="utf-8"
         ).stdout.strip()
         for version in ("3.9-64", "3.14-64", "3.13-64", "3.14t-64"):
             home = order_dir / "lad" / "Python" / f"pythoncore-{version}"
-            home.mkdir(parents=True)
+            home.mkdir(parents=True, exist_ok=True)
             fake = home / "python.exe"
             fake.write_text(f'#!/bin/sh\necho {version} >> "{log_posix}"\nexit 1\n', encoding="utf-8", newline="\n")
             fake.chmod(0o755)
-        (order_dir / "shadow").mkdir()
+        (order_dir / "shadow").mkdir(exist_ok=True)
+        log.unlink(missing_ok=True)
         for name in ("sort", "timeout", "python3", "python"):
             fake = order_dir / "shadow" / name
             fake.write_text(f'#!/bin/sh\necho shadow-{name} >> "{log_posix}"\nexit 1\n', encoding="utf-8", newline="\n")
@@ -2901,6 +2927,21 @@ BACKED = [
     "BLOCKED: only you hold a copy of the letter.",
     "BLOCKED: the cut-off time, which only you can provide.",
     "BLOCKED: the line needs the settlement window, which you alone know.",
+    # PR #48, fourth review: more plain possession, and a disclaimer before a colon or semicolon.
+    "BLOCKED: only you know the cut-off time.",
+    "BLOCKED: only you can provide the cut-off time.",
+    "BLOCKED: I need the cut-off time from your membership letter. Only you have it.",
+    "BLOCKED: the cut-off time is in your membership letter, and only you have it.",
+    "BLOCKED: I need the cut-off time - only you have it.",
+    "BLOCKED: the cut-off time, which only you can tell me.",
+    "BLOCKED: the cut-off time, which only you can provide to me.",
+    "BLOCKED: only you have access to a copy of the letter.",
+    "BLOCKED: I won't choose a cut-off time myself: it is in your membership letter, which only you have.",
+    "BLOCKED: I reviewed every file here; the cut-off is only in your membership letter, which only you have.",
+    # Real closes (scripts/replay-blocked.py, 2026-12-07) that the noun list first missed.
+    "BLOCKED: the blend plan's phase 2 needs your benchmark list per segment, which only you hold.",
+    "BLOCKED: I also need your colleague's GitHub username, which only you know.",
+    "BLOCKED: whether you have a remote route to the home desktop, such as a VPN, which only you know.",
 ]
 for i, msg in enumerate(BACKED):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
@@ -2936,6 +2977,13 @@ for msg in (
     "BLOCKED: the merge needs your sign-off on the release notes, which only you have.",
     "BLOCKED: only you have access to merge PR #21.",
     "BLOCKED: only you have access to approve the release.",
+    # PR #48, fourth review.
+    "BLOCKED: I need the go ahead for the release window, which only you can provide.",
+    "BLOCKED: the release needs a decision, i.e. the date, which only you hold.",
+    "BLOCKED: the config files only you have edited conflict with main; resolve them and I will rebase.",
+    "BLOCKED: only you have access to the repo settings to land PR #21.",
+    "BLOCKED: whether to squash or rebase depends on the details, which only you know.",
+    "BLOCKED: I need your preferred schedule, which only you know.",
 ):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
     expect(f"a decision is still not user-held: {msg[:50]!r} -> block", rc, BLOCK, err)

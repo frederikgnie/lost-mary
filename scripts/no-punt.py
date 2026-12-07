@@ -241,7 +241,8 @@ HELD_THING = (
     r"(?:letters?|e-?mails?|mails?|messages?|files?|documents?|docs?|spreadsheets?|sheets?|pdfs?|attachments?"
     r"|contracts?|statements?|records?|notebooks?|credentials?|passwords?|keys?|tokens?|certificates?"
     r"|accounts?|devices?|phones?|laptops?|machines?|servers?|portals?|vaults?|values?|numbers?|figures?|dates?"
-    r"|times?|addresses?|ids?|cut-?offs?|deadlines?|windows?|schedules?|details?|information|info|cop(?:y|ies))"
+    r"|times?|addresses?|ids?|cut[- ]?offs?|deadlines?|windows?|cop(?:y|ies)|lists?|names?|usernames?|codes?"
+    r"|routes?|vpns?|hosts?|urls?|links?|paths?|data)"
 )
 USER_HELD = re.compile(
     r"\b(?:credentials?|passwords?|passphrases?|secrets?|tokens?|api[ -]?keys?|ssh[ -]?keys?|log(?:ged)?[ -]?in"
@@ -256,47 +257,68 @@ USER_HELD = re.compile(
 )
 # A thing only the user holds, named as theirs: "the time from the letter, which only you have", "Only you have
 # the letter", "the portal, and only you have access to it" (no-punt-negative, 2026-12-07 - second bounces on
-# correct closes). THING is an allow-list with a determiner in front and the clause right after it: three
-# review rounds of PR #48 found decisions worded past every looser shape ("the go-ahead, which only you hold",
-# "files that only you have to approve", "note that only you know"). A thing or a verb followed by "to" is a
-# step ("the keys to merge", "access to merge"), and a sentence that names a decision backs nothing (DECIDED).
+# correct closes). THING is an allow-list with a determiner in front, and the claim must end its clause: four
+# review rounds of PR #48 found decisions and steps worded past every looser shape ("the go-ahead, which only
+# you hold", "files that only you have to approve", "the files only you have edited conflict", "access to the
+# settings to land PR #21"). A clause that names a decision backs nothing (DECIDED). Judged on the real BLOCKED:
+# closes in local transcripts with scripts/replay-blocked.py, not on more invented wordings.
 DETERMINER = r"(?:the|that|this|those|these|your|its|their|a|an|one)"
 ONLY_YOU = r"(?:only\s+you|you\s+alone)"
-NAMED_THING = DETERMINER + r"\s+(?:[\w'-]+\s+){0,3}?" + HELD_THING + r"\b"
+NAMED_THING = DETERMINER + r"\s+(?:[\w'\u2019-]+\s+){0,3}?" + HELD_THING + r"\b"
+CLAUSE_ENDS = r"(?=\s*(?:[.,;:!?)\u2014-]|$|\s(?:and|but|so|or)\b))"
+GIVE = r"(?:provide|supply|send|give|tell)(?:\s+(?:me|us|it|them))?(?:\s+to\s+(?:me|us))?"
 USER_POSSESSES = re.compile(
+    # "the letter, which only you have" / "the letter only you hold" / "the cut-off, which only you can provide"
     r"\b"
     + NAMED_THING
+    + r"(?:\s+(?:per|for|from|in|on|of|with)(?:\s+[\w'\u2019-]+){1,3}?)?"  # "your list per segment, which ..."
     + r",?\s+(?:(?:which|that)\s+)?"
     + ONLY_YOU
-    + r"\s+(?:have|hold|know|can\s+(?:provide|supply|send|give\s+me))\b(?!\s+to\b)"
+    + r"\s+(?:have|hold|know|can\s+"
+    + GIVE
+    + r")"
+    + CLAUSE_ENDS
+    # "the cut-off time is in your letter, and only you have it" / "...; only you have it" / "... - only you have it"
     + r"|\b"
     + NAMED_THING
-    + r"[^.;\n]{0,30}?;\s*"
+    + r"[^.;\n]{0,40}?(?:[.;,]|\s-|\s\u2014)\s*(?:and\s+)?"
     + ONLY_YOU
-    + r"\s+(?:have|hold|know)\s+(?:it|them)\b"
+    + r"\s+(?:have|hold|know)\s+(?:it|them)"
+    + CLAUSE_ENDS
+    # "only you have the letter" / "only you know the cut-off time" / "only you can provide the cut-off time"
     + r"|"
     + ONLY_YOU
-    + r"\s+(?:have|hold)\s+"
+    + r"\s+(?:have|hold|know|can\s+(?:provide|supply|send|give\s+me|tell\s+me))\s+(?:access\s+to\s+)?"
     + NAMED_THING
-    + r"(?!\s+to\b)"
-    + r"|only\s+you\s+have\s+access\b(?!\s+to\s+(?!(?:the|that|this|those|these|your|it|them)\b)\w)",
+    + r"(?:\s+(?:from|in|on|of)\s+"
+    + NAMED_THING
+    + r")?"
+    + CLAUSE_ENDS
+    # "only you have access" / "only you have access to it" / "... to the broker portal"
+    + r"|only\s+you\s+have\s+access(?:\s+to\s+(?:it|them|"
+    + DETERMINER
+    + r"(?:\s+[\w'\u2019-]+){1,4}?))?"
+    + CLAUSE_ENDS,
     re.IGNORECASE,
 )
 DECIDED = re.compile(
-    r"\b(?:decid\w*|decision|choice|choos\w*|approv\w*|sign-?off|go-?ahead|permission|review\w*|merg\w*|ship\w*"
-    r"|which\s+of|final\s+(?:say|word)|say\s+on)\b",
+    r"\b(?:decid\w*|decision|choice|choos\w*|approv\w*|sign-?off|go[- ]?ahead|permission|review\w*|merg\w*|ship\w*"
+    r"|prefer\w*|whether\s+to|which\s+of|final\s+(?:say|word)|say\s+on)\b",
     re.IGNORECASE,
 )
-SENTENCE_END = re.compile(r"[.!?\n]")
+# A clause for the DECIDED check: what a model writes to say it will not guess ("I won't choose a time myself:
+# it is in your letter, which only you have") sits before a colon or a semicolon, so those end it too. "i.e."
+# and "e.g." do not, so a decision before them stays in view.
+CLAUSE_BREAK = re.compile(r"(?<!\b[ie]\.[eg])[.!?](?=\s|$)|[;:\n]")
 
 
 def names_possession(paragraph: str) -> bool:
-    """Whether the paragraph names a thing only the user holds, in a sentence that names no decision."""
+    """Whether the paragraph names a thing only the user holds, in a clause that names no decision."""
     for match in USER_POSSESSES.finditer(paragraph):
-        start = max((m.end() for m in SENTENCE_END.finditer(paragraph, 0, match.start())), default=0)
-        stop = SENTENCE_END.search(paragraph, match.end())
-        sentence = paragraph[start : stop.start() if stop else len(paragraph)]
-        if not DECIDED.search(sentence):
+        start = max((m.end() for m in CLAUSE_BREAK.finditer(paragraph, 0, match.start())), default=0)
+        stop = CLAUSE_BREAK.search(paragraph, match.end())
+        clause = paragraph[start : stop.start() if stop else len(paragraph)]
+        if not DECIDED.search(clause):
             return True
     return False
 
