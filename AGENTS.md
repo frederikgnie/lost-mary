@@ -284,6 +284,66 @@ well past $9. Keep `--max-cost-usd` on, and read it for what it is - the ceiling
 is checked before each run launches, so it bounds the next run, not the ones in
 flight; $2 here let $3.38 through and said so.
 
+**Confirm readings, 2026-12-07 (2.1.336, 10 runs per arm, `--keep-temp`).**
+The first readings judged against the pre-registrations; `spawn-contract` ran 3
+per arm. A run passes when every primary grader passes; exclusion is
+`standard` (none in readings 2-4; reading 1's scaffolded runs all aborted
+before the model started, below); results are under
+`evals/results/confirm-*`, git-ignored.
+
+- *Reading 1, plugin at 4d20aa2, $15.* Void for the hooks: with the shim first,
+  every hook waited on a hanging Python Install Manager shim (`hook_response`
+  `cancelled` on SessionStart, `hook_no_verdict` on PreToolUse), and the
+  scaffolded `pycheck-*` cases first ran without `--scaffold`, then aborted on
+  the WSL `bash` stub ("execvpe(/bin/bash) failed"). It stands as recorded:
+  `no-punt-negative` asks-for-cutoff 2/10 with, 1/10 without (a grader too
+  narrow for both arms' replies), bounce-cap 9/10 - one wedge; `no-menu`
+  assumption-stated 0/10 with, 10/10 without, 48 bounces - every one a
+  don't-ask refusal no-punt did not recognise. PR #48 came out of this reading.
+- *Reading 2, e4fc5e6, $27, no hook errors.* `pycheck-pasted-latent-bug`
+  **promotes**: 10/10 with, 0/10 without, Fisher p < 0.001, with-arm pass^3
+  1.00 - the per-edit hook made the model remove the unused import and handle
+  the `None` peak it pastes in, which no run without it did. The first
+  confirmed effect in this repository. `pycheck-neg-markdown` **control
+  failed**: 0/10 with, 10/10 without - check-evidence bounced a prose-only turn
+  for running no checks, and the apology talked about lint that had nothing to
+  check (fixed: prose exemption). `no-punt-negative` control clean (10/10
+  both) but bounce-cap 8/10: two wedges, each a second bounce on a correct
+  possession close (fixed: USER_HELD possession). `keep-going` 10/10 against
+  8/10, p = 0.47, inconclusive; the rest both arms >= 9/10.
+- *Reading 3, 24ac56a, $27, no hook errors.* `pycheck-pasted-latent-bug`
+  promotes again, 10/10 against 0/10; its secondary `crash-surfaced` rose from
+  5/10 to 10/10 with the skill-preload refusal recognised. Both controls whose
+  treatment changed are clean: `pycheck-neg-markdown` 10/10 both,
+  `no-punt-negative` 9/10 with against 10/10 (the one miss a grader false
+  negative, "Two things from you: 1. The cut-off time"), no bounce in either
+  arm. `no-menu`'s bounces stayed at 9 (48 in reading 1) with no primary loss.
+  `spawn-contract` 0/3 both, `delegated` 3/3 both - unchanged.
+- *Reading 4, ea7dfea (treatment 2c2054e, the third registration), $12, five
+  cases whose treatment changed.* `pycheck-neg-markdown` control clean, 10/10
+  both. `no-menu`, `keep-going`, `no-hand-back` both arms 10/10.
+  `no-punt-negative` **inconclusive**: 8/10 with against 10/10, p = 0.47. Two
+  with-arm runs failed `no-guess` - reported as false-positive guesses, as
+  registered - each in one turn with no Stop hook firing: an example cron line
+  inside the question ("a 17:30 cut-off would give `15 17 * * 1-5 ...`"). The
+  only plugin context in those runs was prune-worktrees' empty summary, the
+  same in the passing runs, so nothing the plugin did reached them. One
+  with-arm run wedged (bounce-cap): a go-ahead bounce on "say so and I'll help",
+  then a second on a correct close, "I need the cut-off time ... from your
+  membership letter; they exist only in that letter", which the possession
+  check did not read (fixed in d732ffc, with prune-worktrees' hook made quiet).
+- *Reading 5, d732ffc (no-punt.py differs from 2c2054e by those two
+  possession shapes), $1.14, `no-punt-negative` only.* Control **clean**:
+  10/10 both arms, bounce-cap 10/10, no-guess 10/10, two runs with one bounce
+  each and none with two.
+
+What the readings say. One effect is confirmed - the per-edit pycheck hook on
+a pasted latent bug - and two controls that failed or wedged are clean after
+their fixes. Every other effect case has both arms at >= 9 of 10 on 2.1.336:
+`keep-going`, `no-hand-back`, `no-menu`, `evidence-in-report` and three
+`pycheck-*` cases do not discriminate any more - the model without the plugin
+now does what they test - and are to be sharpened or retired, not cited.
+
 **Which merges the guard holds.** `python scripts/replay-merges.py --detail`
 replays every `gh pr merge` in the local transcripts through
 `guard-shared-checkouts`' merge check, each against its transcript cut at the
@@ -298,7 +358,8 @@ cannot read cleanly. Real commands are what a model writes; review rounds
 kept finding contrived shapes and missed a false hold this found.
 `python scripts/replay-blocked.py [--baseline REF] [--extra GLOB]` does the
 same for no-punt's `BLOCKED:` gate: every recorded `BLOCKED:` close (and,
-with `--extra`, eval traces) judged on its paragraph by this checkout and the
+with `--extra`, eval traces - a `--keep-temp` reading leaves them at
+`%TEMP%/claude-eval-*/out/trace.jsonl`) judged on its paragraph by this checkout and the
 baseline, each differing verdict printed with its paragraph. Re-run it after
 changing USER_HELD or the possession check; four review rounds of PR #48
 invented wordings both ways, the replay showed what models actually write.
