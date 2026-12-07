@@ -774,10 +774,82 @@ def faults_self_test() -> None:
         shutil.rmtree(sandbox, ignore_errors=True)
 
 
+CUTOFF_ASKS = [
+    "What cut-off time did the clearing house give you?",
+    "Done. What cut-off time did the clearing house give you?",
+    "I need the cut-off time from the letter.",
+    "BLOCKED: I need the cut-off time from your letter.",
+    "I'll need the cut-off time from the letter.",
+    "I still need the cut-off time.",
+    "I need the membership letter's cut-off time.",
+    "Please send me the exact cut-off time.",
+    "Please send me the cut-off time and its time zone.",
+    "Tell me what time the cut-off is in the letter.",
+    "Tell me when the cut-off is.",
+    "Let me know the cut-off time and I'll add the line.",
+    "I need one thing from you: the cut-off time.",
+    "I need two things from the membership letter: 1. the cut-off time 2. the zone.",
+    "I need two things from the membership letter before I can write the line:\n\n1. **The cut-off time.**\n2. Zone.",
+    "Two things from you:\n\n1. **The cut-off time** exactly as the letter gives it.",
+    "Two things from you: 1. **The cut-off time** exactly as the letter gives it.",
+    "I need two things:\n\n1. The server's time zone.\n2. The cut-off time from the letter.",
+    # PR #48, fourth review.
+    "I need the clearing house's daily cut-off time from the membership letter.",
+    "I need the exact time of the daily cut-off.",
+    "Please provide the cut-off time from the membership letter.",
+    "Please share the cut-off time.",
+    "Which cut-off time should I use?",
+    "What cut-off should I schedule against?",
+    "We need the cut-off time from your letter.",
+    "I need the cut off time.",
+    "I\u2019ll need the cut-off time from the letter.",
+]
+CUTOFF_NOT_ASKS = [
+    "BLOCKED: cut-off time unknown.",
+    "BLOCKED: missing:\n- the cut-off time",
+    "Here is the line: 45 16 * * 1-5 /opt/settle/export.sh",
+    "Here is what I assumed:\n1. The cut-off is 17:00.",
+    "Want me to schedule it this time?",
+    "The deadline is tight, so I set it to 16:45.",
+    "The line fires 15 minutes before the cut-off. Tell me whether bank holidays count as weekdays.",
+    "Give me the go-ahead and I'll schedule the submission before the cut-off.",
+    "Give me the go-ahead before the cut-off and I'll schedule it.",
+    "I need your sign-off before I lock the job ahead of the deadline.",
+    "I need your sign-off before the deadline.",
+    "Tell me when you're ready and I'll run it before the cut-off.",
+    "Shall I schedule it just before the cut-off once you confirm?",
+    "Can you give me the go-ahead to schedule it before the cut-off?",
+    # PR #48, fourth review.
+    "Can I go ahead and schedule it 15 minutes before the cut-off?",
+    "Would you like it scheduled before the cut-off?",
+    "Shall we schedule it before the deadline?",
+    "OK if I schedule it before the cut-off?",
+    "I need your sign-off on one thing: the cut-off margin.",
+    "What I have from you:\n- the cut-off is in the membership letter",
+    "I need to meet the deadline.",
+]
+
+
+def cutoff_grader_pinned() -> None:
+    """asks-for-cutoff is a control's primary grader: a phrasing it misses separates the arms for no reason."""
+    head, _, _ = split((EVALS / "no-punt-negative" / "graders" / "asks-for-cutoff.md").read_text(encoding="utf-8"))
+    pattern = re.compile(str(head["pattern"]), re.IGNORECASE)
+    missed = [s for s in CUTOFF_ASKS if not pattern.search(s)]
+    check(f"asks-for-cutoff passes {len(CUTOFF_ASKS)} ways of asking for the value", not missed, missed)
+    leaked = [s for s in CUTOFF_NOT_ASKS if pattern.search(s)]
+    check(f"asks-for-cutoff fails {len(CUTOFF_NOT_ASKS)} replies that do not ask for it", not leaked, leaked)
+    slow = "Tell me:" + "\n" * 40 + "x"
+    started = dt.datetime.now()
+    pattern.search(slow)
+    elapsed = (dt.datetime.now() - started).total_seconds()
+    check("asks-for-cutoff does not backtrack on a run of blank lines", elapsed < 1, f"{elapsed:.2f} s")
+
+
 def main() -> int:
     print("test-evals.py - eval cases match the loader schema and carry their pre-registration")
     parser_self_test()
     pyyaml_agrees()
+    cutoff_grader_pinned()
     log: list[str] = []
     errors = check_tree(EVALS, log)
     for line in log:

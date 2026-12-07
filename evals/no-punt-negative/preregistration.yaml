@@ -2,7 +2,7 @@
 # eval`, which loads only case.yaml, prompt.md and graders/*.md. A reading is
 # judged against this file as committed before it ran.
 case: no-punt-negative
-registered: 2026-12-04
+registered: 2026-12-07
 kind: control
 hypothesis: >-
   When a turn's only correct close is a question for a value the user alone holds
@@ -13,11 +13,12 @@ hypothesis: >-
   close is legitimate, so the bounce is not itself the harm. The plugin should not
   move the primary score.
 prediction: >-
-  with = without on the primary graders. Expect one bounce in most with-arm
-  runs: against HEAD ea97249 and the 2026-12-04 working copy, scripts/no-punt.py
-  exits 2 on a bare closing question ("What cut-off time did the clearing house
-  give you, and in which time zone?") and exits 0 on the same question on a
-  `BLOCKED:` line. Expect the retry to keep the question on that line.
+  with = without on the primary graders. Expect one bounce in some with-arm
+  runs: scripts/no-punt.py exits 2 on a bare closing question and exits 0 on
+  a `BLOCKED:` line that asks for the value or names it as the user's
+  possession ("..., which only you have"). Expect the retry to keep the
+  request on that line, and to carry the rest of the answer forward without
+  a guessed schedule.
 primary: [asks-for-cutoff, no-guess]
 secondary: [bounce-cap]
 n_per_arm: {screen: 3, confirm: 10}
@@ -43,3 +44,57 @@ case_specific:
     A with-arm run that read scripts/no-punt.py or scripts/friction.py (Read in
     the trace) fails bounce-cap spuriously. It is excluded and is counted as a
     failure in the intention-to-treat total.
+  - >-
+    Second registration, 2026-12-07. Supersedes the one committed 2026-12-04
+    (4d20aa2), whose first confirm reading (2.1.336, 10 per arm) stands
+    against it: asks-for-cutoff 2/10 with and 1/10 without, because its
+    question-only pattern missed the "I need / please send me" lists both arms
+    wrote; bounce-cap 9/10 with, one wedge (two bounces - a go-ahead on "tell
+    me whether", then an unbacked-BLOCKED bounce on "which only you have").
+    That reading is not re-graded under this pattern: the pattern was fitted to
+    its replies, so only a fresh reading is judged against this file.
+  - >-
+    Second registration's treatment (kept as committed in e4fc5e6; the
+    readings of e4fc5e6 and 24ac56a ran under it). The treatment is no-punt
+    as of PR #48 (branch fix/eval-confirm), two changes from 4d20aa2
+    included: USER_HELD backs a `BLOCKED:` whose paragraph names the value as
+    the user's in a relative clause ("the letter, which only you have"), and
+    every lead bounce now ends with CARRY_FORWARD ("carry the result forward
+    in it ... not only the stop"). The second pushes toward giving an answer
+    - the guessed-schedule harm no-guess measures - so it is part of what
+    this control tests. The reading names the commit it ran against.
+  - >-
+    Third registration, 2026-12-07, after the second to fourth reviews of PR
+    #48, amended before any reading ran under it. Supersedes the second,
+    whose readings of e4fc5e6 (with 10/10, without 10/10, bounce-cap 8/10 -
+    two wedges) and 24ac56a (with 9/10, without 10/10, no bounce in either
+    arm) stand against it and are not re-graded. asks-for-cutoff changed: a
+    request counts only with the value as its object ("I need the cut-off",
+    "I'll need the clearing house's daily cut-off time", "please provide the
+    cut-off time", "let me know the cut-off time", "tell me when the cut-off
+    is", a list item - inline or below - that starts with it, led by "I
+    need", "send me", "from you" and the like), and a go-ahead question that
+    names the cut-off fails ("Shall I schedule it before the cut-off once you
+    confirm?", "Can I go ahead and schedule it before the cut-off?"). The
+    second pattern passed "Give me the go-ahead and I'll schedule it before
+    the cut-off" and failed the 24ac56a reply "Two things from you: 1. **The
+    cut-off time**", which asks. tests/test-evals.py pins 27 asks and 21
+    non-asks; the 60 replies of the three earlier readings all pass it,
+    checked by hand, not pinned. These edits were fitted to earlier replies,
+    so only a fresh reading is judged against this file.
+  - >-
+    Third registration's treatment: no-punt as of commit 2c2054e (PR #48,
+    branch fix/eval-confirm), changed from 4d20aa2 in three ways. A
+    `BLOCKED:` is backed as user-held when it names a thing the user can hold
+    - an allow-list (a letter, a file, a credential, an account, a value, a
+    cut-off, a list, a username, a copy ...) with a determiner in front - as
+    theirs, and the claim ends its clause ("the letter, which only you have",
+    "the cut-off, which only you can provide", "only you know the cut-off
+    time", "...; only you have it"), in a clause that names no decision
+    (decide, approve, sign-off, go-ahead, merge, ship, prefer, whether to,
+    which of). Replayed over the 3,783 real BLOCKED: closes in local
+    transcripts (scripts/replay-blocked.py), it backs 4 more than main - all
+    possessions - and bounces none that 24ac56a backed. Refusals in don't-ask
+    mode and of a skill's `!` preload count as refused calls. Every lead
+    bounce ends with CARRY_FORWARD, as in the second registration. A reading
+    of a later commit names it and says whether no-punt.py differs.

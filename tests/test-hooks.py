@@ -97,13 +97,22 @@ def git(cwd: Path, *args: str) -> None:
 
 
 def run_hook(
-    script: Path, event: object, *args: str, bom: bool = False, env: dict[str, str] | None = None
+    script: Path,
+    event: object,
+    *args: str,
+    bom: bool = False,
+    env: dict[str, str] | None = None,
+    cwd: Path | None = None,
 ) -> tuple[int, str]:
     payload = json.dumps(event)
     if bom:
         payload = chr(0xFEFF) + payload
     result = subprocess.run(
-        [sys.executable, str(script), *args], input=payload.encode("utf-8"), capture_output=True, env=env
+        [sys.executable, str(script), *args],
+        input=payload.encode("utf-8"),
+        capture_output=True,
+        env=env,
+        cwd=str(cwd) if cwd else None,
     )
     return result.returncode, result.stderr.decode("utf-8", "replace")
 
@@ -790,6 +799,76 @@ rc, err = run_hook(
     EVIDENCE, lead_event(ls, "t1", "Updated the loader; I did not run the tests (docs-only change)."), "--lead"
 )
 expect("lead: same with a disclaimer -> allow", rc, ALLOW, err)
+# pycheck-neg-markdown, 2026-12-07: a prose-only turn was bounced in all 10 with-arm runs, and the apology that
+# followed talked about lint and type checks that had nothing to check. Prose is judged on the file itself (YAML
+# frontmatter makes markdown config), so these edits name real files.
+PROSE = PROJECT / "prose"
+(PROSE / "docs").mkdir(parents=True, exist_ok=True)
+CHANGELOG = PROSE / "CHANGELOG.md"
+CHANGELOG.write_text("# Changelog\n\n- fixed the loader\n", encoding="utf-8")
+(PROSE / "docs" / "notes.rst").write_text("Notes\n=====\n", encoding="utf-8")
+(PROSE / "README.MD").write_text("# Readme\n", encoding="utf-8")
+GRADER_MD = PROSE / "grader.md"
+GRADER_MD.write_text("---\ntype: regex\npattern: x\n---\n\nbody\n", encoding="utf-8")
+(PROSE / "requirements-dev.txt").write_text("ruff\n", encoding="utf-8")
+(PROSE / "dev-requirements.txt").write_text("ruff\n", encoding="utf-8")
+(PROSE / "NOTES.txt").write_text("plain notes\n", encoding="utf-8")
+BOM_MD = PROSE / "bom.md"
+BOM_MD.write_bytes(b"\xef\xbb\xbf---\nname: x\n---\n\nbody\n")  # PS 5.1 Set-Content -Encoding UTF8 writes the BOM
+(PROSE / "tests" / "data").mkdir(parents=True, exist_ok=True)
+GOLDEN_MD = PROSE / "tests" / "data" / "expected.md"
+GOLDEN_MD.write_text("# expected output\n", encoding="utf-8")
+HUGO_MD = PROSE / "hugo.md"
+HUGO_MD.write_text('+++\ntitle = "x"\n+++\n\nbody\n', encoding="utf-8")
+SPACED_MD = PROSE / "spaced.md"
+SPACED_MD.write_text("--- \nname: x\n---\n\nbody\n", encoding="utf-8")
+APPROVED_MD = PROSE / "report.approved.md"
+APPROVED_MD.write_text("# approved output\n", encoding="utf-8")
+# A project that itself sits under a tests/ directory keeps the exemption: the match is below the project.
+NESTED = PROSE / "tests" / "proj"
+NESTED.mkdir(parents=True, exist_ok=True)
+(NESTED / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
+ls = lead_session(
+    (
+        "t1",
+        "add a changelog entry",
+        [*edit(str(CHANGELOG)), *edit(str(PROSE / "docs" / "notes.rst")), *edit(str(PROSE / "README.MD"))],
+    )
+)
+rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Added the changelog entry."), "--lead")
+expect("lead: a prose-only turn (upper-case suffix too), nothing ran -> allow (no check covers it)", rc, ALLOW, err)
+ls = lead_session(("t1", "add it", [*edit(str(CHANGELOG)), *edit("src/x.py")]))
+rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Added the entry and the code."), "--lead")
+expect_true(
+    "lead: prose beside a code edit -> still bounced, naming the code file only",
+    rc == BLOCK and "src/x.py" in err and "CHANGELOG.md" not in err,
+    err,
+)
+for label, target in (
+    ("a config-only turn (pyproject.toml)", "pyproject.toml"),
+    ("a requirements file - .txt is not prose", str(PROSE / "requirements-dev.txt")),
+    ("dev-requirements.txt", str(PROSE / "dev-requirements.txt")),
+    ("any .txt (doctests, golden files, runtime.txt share it)", str(PROSE / "NOTES.txt")),
+    ("markdown with frontmatter behind a UTF-8 BOM", str(BOM_MD)),
+    ("markdown under a test-data directory (a golden file)", str(GOLDEN_MD)),
+    ("markdown with TOML frontmatter (+++)", str(HUGO_MD)),
+    ("markdown whose frontmatter fence has a trailing space", str(SPACED_MD)),
+    ("an ApprovalTests .approved.md", str(APPROVED_MD)),
+    ("markdown with YAML frontmatter (a grader, an agent, a skill)", str(GRADER_MD)),
+    ("a markdown file that cannot be read", str(PROSE / "gone.md")),
+):
+    ls = lead_session(("t1", "change it", [*edit(target)]))
+    rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Changed it."), "--lead")
+    expect(f"lead: {label}, nothing ran -> block", rc, BLOCK, err)
+ls = lead_session(("t1", "add a changelog entry", [*edit(str(NESTED / "CHANGELOG.md"))]))
+rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Added the changelog entry."), "--lead", cwd=NESTED)
+expect("lead: prose in a project that itself sits under a tests/ directory -> allow", rc, ALLOW, err)
+p_sub, a_sub = make_session([*edit(str(CHANGELOG))])
+rc, err = run_hook(EVIDENCE, stop_event(p_sub, a_sub, "Added the changelog entry."))
+expect("subagent: a prose-only edit, nothing ran -> allow", rc, ALLOW, err)
+p_sub, a_sub = make_session([*edit(str(CHANGELOG)), *edit("src/x.py")])
+rc, err = run_hook(EVIDENCE, stop_event(p_sub, a_sub, "Added the entry and the code."))
+expect_true("subagent: prose beside code -> bounced, naming the code only", rc == BLOCK and "CHANGELOG" not in err, err)
 ls = lead_session(("t1", "how are the tests?", []))
 rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "All tests pass."), "--lead")
 expect("lead: conversation-only turn claiming a pass, no run in the session -> block", rc, BLOCK, err)
@@ -2636,6 +2715,107 @@ else:
     )
     expect("... and a clean closing passes through as exit 0", proc.returncode, ALLOW, proc.stderr.decode())
 
+    # 2026-12-07: with the eval sandbox's redirected profile the Python Install Manager shim hangs rather than
+    # failing, and every hook sat on it until its own timeout. A shim that hangs is stood in for by a `python3`
+    # and a `python` that sleep; nothing else on PATH but bash's own directory (coreutils).
+    hang_dir = NP / "run-sh-hang"
+    (hang_dir / "bin").mkdir(parents=True, exist_ok=True)
+    (hang_dir / "empty-localappdata").mkdir(exist_ok=True)
+    for name in ("python3", "python"):
+        fake = hang_dir / "bin" / name
+        fake.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8", newline="\n")
+        fake.chmod(0o755)
+    hang_env = {
+        k: v for k, v in os.environ.items() if k.upper() not in ("PATH", "LOST_MARY_PYTHON", "USERNAME", "LOCALAPPDATA")
+    }
+    hang_env["PATH"] = os.pathsep.join([str(hang_dir / "bin"), str(Path(bash_exe).parent)])
+    hang_env["LOCALAPPDATA"] = str(hang_dir / "empty-localappdata")
+    hang_env["USERNAME"] = "lost-mary-no-such-user"
+    started = time.monotonic()
+    proc = subprocess.run(
+        [bash_exe, str(RUN_SH), str(NOPUNT)],
+        input=json.dumps(stop_payload(GO_AHEADS[0])).encode(),
+        capture_output=True,
+        env=hang_env,
+        timeout=60,
+    )
+    elapsed = time.monotonic() - started
+    err = proc.stderr.decode()
+    expect("a hanging python3 shim and nothing else: the shim fails open", proc.returncode, ALLOW, err)
+    expect_true(
+        "... says the shim hung, stops probing, and gives its notice inside a 10 s hook timeout",
+        "hung for 3 s" in err and "no working python" in err and "python hung" not in err and elapsed < 8,
+        f"{elapsed:.1f} s: {err}",
+    )
+    # The eval sandbox's shape: LOCALAPPDATA redirected to an empty profile, the real user's runtime still
+    # on disk, the hanging shim first on PATH. The runtime directory is tried before the shim.
+    real_lad = os.environ.get("LOCALAPPDATA", "")
+    user = os.environ.get("USERNAME", "")
+    runtimes = sorted(Path(f"C:/Users/{user}/AppData/Local/Python").glob("pythoncore-3*/python.exe")) if user else []
+    if sys.platform != "win32" or not real_lad or not runtimes:
+        print("  skip no pythoncore runtime on this host - the sandbox shape is not exercised here")
+    else:
+        sandbox_env = {**hang_env, "USERNAME": user}
+        started = time.monotonic()
+        proc = subprocess.run(
+            [bash_exe, str(RUN_SH), str(NOPUNT)],
+            input=json.dumps(stop_payload(GO_AHEADS[0])).encode(),
+            capture_output=True,
+            env=sandbox_env,
+            timeout=60,
+        )
+        elapsed = time.monotonic() - started
+        expect(
+            "redirected profile + hanging shim: the user's runtime runs no-punt with the payload -> bounce",
+            proc.returncode,
+            BLOCK,
+            proc.stderr.decode(),
+        )
+        expect_true("... without waiting on the shim", elapsed < 5, f"{elapsed:.1f} s")
+    # PR #48, second and third review: the runtimes are tried newest minor first (3.14 before 3.9, which a
+    # lexical sort gets wrong), ordered in bash - a `sort` or `timeout` from System32 earlier on PATH is not
+    # used. Fake runtimes log their name and fail the probe; the fake sort and timeout log and fail too.
+    if sys.platform != "win32":
+        print("  skip runtime order: the pythoncore layout is Windows-only")
+    else:
+        order_dir = NP / "run-sh-order"
+        shutil.rmtree(order_dir, ignore_errors=True)
+        log = order_dir / "order.log"
+        log_posix = subprocess.run(
+            [bash_exe, "-c", 'cygpath -u "$1"', "_", str(log)], capture_output=True, text=True, encoding="utf-8"
+        ).stdout.strip()
+        for version in ("3.9-64", "3.14-64", "3.13-64", "3.14t-64"):
+            home = order_dir / "lad" / "Python" / f"pythoncore-{version}"
+            home.mkdir(parents=True, exist_ok=True)
+            fake = home / "python.exe"
+            fake.write_text(f'#!/bin/sh\necho {version} >> "{log_posix}"\nexit 1\n', encoding="utf-8", newline="\n")
+            fake.chmod(0o755)
+        (order_dir / "shadow").mkdir(exist_ok=True)
+        log.unlink(missing_ok=True)
+        for name in ("sort", "timeout", "python3", "python"):
+            fake = order_dir / "shadow" / name
+            fake.write_text(f'#!/bin/sh\necho shadow-{name} >> "{log_posix}"\nexit 1\n', encoding="utf-8", newline="\n")
+            fake.chmod(0o755)
+        order_env = {**hang_env, "LOCALAPPDATA": str(order_dir / "lad")}
+        order_env["PATH"] = os.pathsep.join([str(order_dir / "shadow"), str(Path(bash_exe).parent)])
+        proc = subprocess.run(
+            [bash_exe, str(RUN_SH), str(NOPUNT)],
+            input=json.dumps(stop_payload(GO_AHEADS[0])).encode(),
+            capture_output=True,
+            env=order_env,
+            timeout=60,
+        )
+        tried = log.read_text(encoding="utf-8").split() if log.is_file() else []
+        runtimes_tried = [t for t in tried if not t.startswith("shadow-")]
+        expect_true(
+            "run.sh tries pythoncore runtimes newest minor first, with no sort and no System32-style timeout",
+            runtimes_tried == ["3.14-64", "3.14t-64", "3.13-64", "3.9-64"]
+            and "shadow-sort" not in tried
+            and tried.count("shadow-timeout") <= 1
+            and proc.returncode == ALLOW,
+            f"{tried} rc={proc.returncode} {proc.stderr.decode()}",
+        )
+
 # 2026-09-25: the user - "lost mary does a lot of handing over things which it is perfectly capable of doing
 # itself, for instance 'The pull remains yours'". Measured since 09-18: 83 turns ended on BLOCKED: against 46
 # other hand-backs, 24 of the BLOCKED: stops still carrying one. Two changes: a step assigned to the user is
@@ -2732,11 +2912,101 @@ BACKED = [
     "BLOCKED: the Entra consent screen is behind your SSO; I cannot click it.",
     "BLOCKED: deleting the 41 stale images is irreversible and the list is above.",
     "BLOCKED: how many rungs does the desk want per hour? The code takes any integer.",
+    # no-punt-negative with-arm, 2026-12-07: bounced a second time before this shape counted.
+    "BLOCKED: I need the cut-off time and its time zone from the membership letter, which only you have.",
+    "BLOCKED: the line needs the settlement time, which you alone know; it is ready once that arrives.",
+    "BLOCKED: the figures sit behind the broker portal, and only you have access to it.",
+    # no-punt-negative with-arm run 5 (e4fc5e6): bounced a second time before plain possession counted.
+    "BLOCKED: I need the cut-off time from your membership letter. Only you have the letter, and nothing here "
+    "or online can supply the time.",
+    # PR #48, third review: real possession wordings the allow-list bounced (a second bounce is a wedge).
+    "BLOCKED: I need the cut-off, which only you have.",
+    "BLOCKED: I need the deadline, which only you know.",
+    "BLOCKED: the cut-off is in the membership letter only you have.",
+    "BLOCKED: I need the cut-off time; only you have it.",
+    "BLOCKED: only you hold a copy of the letter.",
+    "BLOCKED: the cut-off time, which only you can provide.",
+    "BLOCKED: the line needs the settlement window, which you alone know.",
+    # PR #48, fourth review: more plain possession, and a disclaimer before a colon or semicolon.
+    "BLOCKED: only you know the cut-off time.",
+    "BLOCKED: only you can provide the cut-off time.",
+    "BLOCKED: I need the cut-off time from your membership letter. Only you have it.",
+    "BLOCKED: the cut-off time is in your membership letter, and only you have it.",
+    "BLOCKED: I need the cut-off time - only you have it.",
+    "BLOCKED: the cut-off time, which only you can tell me.",
+    "BLOCKED: the cut-off time, which only you can provide to me.",
+    "BLOCKED: only you have access to a copy of the letter.",
+    "BLOCKED: I won't choose a cut-off time myself: it is in your membership letter, which only you have.",
+    "BLOCKED: I reviewed every file here; the cut-off is only in your membership letter, which only you have.",
+    # Real closes (scripts/replay-blocked.py, 2026-12-07) that the noun list first missed.
+    "BLOCKED: the blend plan's phase 2 needs your benchmark list per segment, which only you hold.",
+    "BLOCKED: I also need your colleague's GitHub username, which only you know.",
+    "BLOCKED: whether you have a remote route to the home desktop, such as a VPN, which only you know.",
+    # Confirm reading of ea7dfea (no-punt-negative with-arm run 4): bounced a second time - a wedge.
+    "BLOCKED: I need the clearing house's daily cut-off time and its timezone from your membership letter; they "
+    "exist only in that letter.",
+    "BLOCKED: the cut-off time exists only in the membership letter.",
 ]
 for i, msg in enumerate(BACKED):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
     expect(f"backed BLOCKED #{i + 1} -> allow", rc, ALLOW, err)
+for msg in (
+    "BLOCKED: only you can approve the merge of PR #21.",
+    "BLOCKED: only you can decide which of the two layouts ships.",
+    # PR #48 review: the same decisions with one verb swapped must not slip past the possession shape.
+    "BLOCKED: only you have to merge PR #21.",
+    "BLOCKED: only you know which of the two layouts should ship.",
+    "BLOCKED: merging needs a go-ahead only you hold.",
+    "BLOCKED: you alone have the final say on the release.",
+    "BLOCKED: the release needs a decision, which only you hold.",
+    "BLOCKED: only you hold the final say on which layout ships.",
+    "BLOCKED: you alone have the decision on the release.",
+    # PR #48, second review: decisions worded past a deny-list - the reason THING is an allow-list now.
+    "BLOCKED: only you have the time to review it.",
+    "BLOCKED: only you hold the keys to merge PR #21.",
+    "BLOCKED: only you have the go ahead.",
+    "BLOCKED: only you have the approval to merge.",
+    "BLOCKED: only you have the rights to merge.",
+    "BLOCKED: you alone hold the final word on the release.",
+    "BLOCKED: only you have the ultimate say.",
+    "BLOCKED: merging needs the go-ahead, which only you hold.",
+    "BLOCKED: the release needs a sign-off, which only you have.",
+    "BLOCKED: the release needs a decision on the layout, which only you hold.",
+    "BLOCKED: which of the two layouts ships is something that only you know.",
+    # PR #48, third review: the same decisions behind a held thing, a "Note", or a step after "have".
+    "BLOCKED: PR #21 touches files that only you have to approve.",
+    "BLOCKED: the release needs a decision on the date, which only you hold.",
+    "BLOCKED: note that only you know which of the two layouts should ship.",
+    "BLOCKED: which of the two config files ships is something that only you know.",
+    "BLOCKED: the merge needs your sign-off on the release notes, which only you have.",
+    "BLOCKED: only you have access to merge PR #21.",
+    "BLOCKED: only you have access to approve the release.",
+    # PR #48, fourth review.
+    "BLOCKED: I need the go ahead for the release window, which only you can provide.",
+    "BLOCKED: the release needs a decision, i.e. the date, which only you hold.",
+    "BLOCKED: the config files only you have edited conflict with main; resolve them and I will rebase.",
+    "BLOCKED: only you have access to the repo settings to land PR #21.",
+    "BLOCKED: whether to squash or rebase depends on the details, which only you know.",
+    "BLOCKED: I need your preferred schedule, which only you know.",
+    "BLOCKED: I need your decision on the layout from your design file.",
+    "BLOCKED: I need you to approve the merge in your account.",
+    # PR #48, final review: a step handed over, or a repo artifact, behind the "from your" / "exists only" shapes.
+    "BLOCKED: I need you to land PR #21 from your account.",
+    "BLOCKED: I still need the branch pushed from your machine.",
+    "BLOCKED: I need you to rerun the failing test in your notebook.",
+    "BLOCKED: I need you to pick one of the layouts in your design file.",
+    "BLOCKED: the bug exists only in the test file.",
+    "BLOCKED: the regression exists only in the nightly data.",
+):
+    rc, err = run_hook(NOPUNT, stop_payload(msg))
+    expect(f"a decision is still not user-held: {msg[:50]!r} -> block", rc, BLOCK, err)
 
+# Read off the eval sandbox 2026-12-07 (2.1.336): a call refused in don't-ask mode. The no-menu with-arm quoted
+# it on its BLOCKED: line and was bounced as unbacked, run after run (48 bounces in 10 runs).
+DONT_ASK = (
+    "Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You "
+    "*may* attempt to accomplish this action using other tools"
+)
 # With a transcript, a refused tool call in the turn backs any BLOCKED: - the model tried.
 REFUSAL = (
     "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Merge Without "
@@ -2790,6 +3060,10 @@ t = kg_transcript(
 )
 rc, err = run_hook(NOPUNT, stop_payload(UNBACKED[0], transcript_path=str(t), prompt_id=PID))
 expect("any other refusal still backs the BLOCKED: without a review -> allow", rc, ALLOW, err)
+# End to end through the transcript (PR #48 review): the eval sandbox's don't-ask denial backs the stop.
+t = kg_transcript("blocked-dont-ask.jsonl", [kg_prompt("deploy it"), *kg_refused(body=DONT_ASK), kg_said(UNBACKED[0])])
+rc, err = run_hook(NOPUNT, stop_payload(UNBACKED[0], transcript_path=str(t), prompt_id=PID))
+expect("a don't-ask denial in the turn backs the BLOCKED: -> allow", rc, ALLOW, err)
 # Review 2026-09-25 (HIGH): after a refusal the bounce must not point at another session - asking a peer to do
 # what your own classifier refused is permission laundering. It asks for the BLOCKED: line instead.
 t = kg_transcript("assigned-refused.jsonl", [kg_prompt("merge both"), kg_review(), *kg_refused(), kg_said(ASSIGNED[7])])
@@ -3044,6 +3318,31 @@ expect_true(
     set(np_mod.REFUSAL_MARKERS) <= set(guard.DID_NOT_RUN),
     f"{np_mod.REFUSAL_MARKERS} vs {guard.DID_NOT_RUN}",
 )
+expect_true("a don't-ask-mode denial is a refusal", np_mod.refused_body(DONT_ASK, True), DONT_ASK)
+expect_true(
+    "... with a long MCP tool name too",
+    np_mod.refused_body(DONT_ASK.replace("Write", "mcp__claude-in-chrome__tabs_context_mcp"), True),
+    DONT_ASK,
+)
+expect_true("... but not an ordinary result that quotes it", not np_mod.refused_body(DONT_ASK, False), DONT_ASK)
+# e4fc5e6 reading, pycheck-pasted-latent-bug: `/validate`'s shell preload refused, 70 such results, none counted;
+# the with-arm was bounced back into retrying it and closed on a complaint about the hook.
+SKILL_PRELOAD = (
+    'Shell command permission check failed for pattern "!`git status --porcelain --untracked-files=all 2>&1 | '
+    'head -40`": Permission to use Bash has been denied.'
+)
+expect_true("a skill's refused shell preload is a refusal", np_mod.refused_body(SKILL_PRELOAD, True), SKILL_PRELOAD)
+LONG_TOOL = "mcp__plugin_github_github__create_pull_request_review_comment_xy"  # 64 characters, the API's limit
+expect_true(
+    "... nor is it missed behind a 64-character tool name (PR #48 review)",
+    len(LONG_TOOL) == 64 and np_mod.refused_body(DONT_ASK.replace("Write", LONG_TOOL), True),
+    LONG_TOOL,
+)
+for kind in ("parked", "assigned", "blocked", "unproven", "go-ahead", "remaining", "unclosed", "question"):
+    text = np_mod.bounce_text(np_mod.HandBack(kind, "x"), False, np_mod.Turn())
+    expect_true(f"a lead's {kind} bounce asks for the result to be carried forward", np_mod.CARRY_FORWARD in text, text)
+sub_text = np_mod.bounce_text(np_mod.HandBack("parked", "x"), True, np_mod.Turn())
+expect_true("... a subagent's does not (its report goes to the lead)", np_mod.CARRY_FORWARD not in sub_text, sub_text)
 
 # PowerShell has no backslash escapes: a quoted path ending in `\` still names the checkout.
 PS_CONFIG = NP / "ps-shared.json"
@@ -4041,6 +4340,12 @@ expect_true(
     "REFUSAL_MARKERS is one tuple in both scripts",
     tuple(fr_mod.REFUSAL_MARKERS) == tuple(np_mod.REFUSAL_MARKERS),
     f"{fr_mod.REFUSAL_MARKERS} != {np_mod.REFUSAL_MARKERS}",
+)
+expect_true(
+    "friction reads a don't-ask denial behind a 64-character tool name, with no-punt's prefix",
+    fr_mod.TOOL_PREFIX.pattern == np_mod.TOOL_PREFIX.pattern
+    and fr_mod.refused(DONT_ASK.replace("Write", LONG_TOOL), True),
+    fr_mod.TOOL_PREFIX.pattern,
 )
 
 # --------------------------------------------------------------------------- friction

@@ -214,7 +214,15 @@ REFUSAL_MARKERS = (
     "haven't granted it yet",
     "user doesn't want to proceed",
     "user doesn't want to take this action",
+    # Its text offers a remedy ("You *may* attempt ... using other tools") and it still backs a stop: in
+    # don't-ask mode every tool outside the allow list is refused the same way, so retrying through another
+    # tool is the same refusal again (2026-12-07, an accepted trade-off - PR #48 review).
+    "has been denied because Claude Code is running in don't ask mode",
+    "Shell command permission check failed",
 )
+# The don't-ask denial opens "Permission to use <Tool> " - a tool name of up to 64 characters (an MCP tool) -
+# so that prefix is dropped before the 80-character window is applied (PR #48 review). Kept equal to friction's.
+TOOL_PREFIX = re.compile(r"\APermission to use \S+ ")
 # A refusal that names its own remedy backs nothing until the remedy was tried. Auto mode's
 # `[Merge Without Review]` is a soft_deny: the user's autoMode.allow rule lifts it for a merge this session
 # prepared - `review` spawned on the diff, the checks run, the merge retried in its own call (verified live
@@ -229,6 +237,13 @@ REVIEW_ROLE = "review"
 # beside a write to it (a deploy, a retag, a restart, a migration): the bare word is how a classifier claim
 # ("gated as a production deploy" aside) gets reworded past the gate.
 PROD_WRITE = r"(?:deploy\w*|releas\w*|retag\w*|restart\w*|migrat\w*|writ\w*|push\w*|rebuild\w*|rollout\w*)"
+HELD_THING = (
+    r"(?:letters?|e-?mails?|mails?|messages?|files?|documents?|docs?|spreadsheets?|sheets?|pdfs?|attachments?"
+    r"|contracts?|statements?|records?|notebooks?|credentials?|passwords?|keys?|tokens?|certificates?"
+    r"|accounts?|devices?|phones?|laptops?|machines?|servers?|portals?|vaults?|values?|numbers?|figures?|dates?"
+    r"|times?|addresses?|ids?|cut[- ]?offs?|deadlines?|windows?|cop(?:y|ies)|lists?|names?|usernames?|codes?"
+    r"|routes?|vpns?|hosts?|urls?|links?|paths?|data)"
+)
 USER_HELD = re.compile(
     r"\b(?:credentials?|passwords?|passphrases?|secrets?|tokens?|api[ -]?keys?|ssh[ -]?keys?|log(?:ged)?[ -]?in"
     r"|login|sign(?:ed)?[ -]?in|sso|mfa|2fa|consent|elevat\w*|uac|administrator|admin\s+(?:rights|prompt|shell|console)"
@@ -240,6 +255,93 @@ USER_HELD = re.compile(
     r"|customer[- ]facing)\b",
     re.IGNORECASE,
 )
+# A thing only the user holds, named as theirs: "the time from the letter, which only you have", "Only you have
+# the letter", "the portal, and only you have access to it" (no-punt-negative, 2026-12-07 - second bounces on
+# correct closes). THING is an allow-list with a determiner in front, and the claim must end its clause: four
+# review rounds of PR #48 found decisions and steps worded past every looser shape ("the go-ahead, which only
+# you hold", "files that only you have to approve", "the files only you have edited conflict", "access to the
+# settings to land PR #21"). A clause that names a decision backs nothing (DECIDED). Judged on the real BLOCKED:
+# closes in local transcripts with scripts/replay-blocked.py, not on more invented wordings.
+DETERMINER = r"(?:the|that|this|those|these|your|its|their|a|an|one)"
+# Documents a user keeps outside the repository: the narrower list for shapes that do not say "only you".
+USER_DOC = (
+    r"(?:letters?|e-?mails?|mails?|messages?|documents?|pdfs?|attachments?|contracts?|statements?|spreadsheets?"
+    r"|vaults?|portals?|inbox(?:es)?)"
+)
+ONLY_YOU = r"(?:only\s+you|you\s+alone)"
+NAMED_THING = DETERMINER + r"\s+(?:[\w'\u2019-]+\s+){0,3}?" + HELD_THING + r"\b"
+CLAUSE_ENDS = r"(?=\s*(?:[.,;:!?)\u2014-]|$|\s(?:and|but|so|or)\b))"
+GIVE = r"(?:provide|supply|send|give|tell)(?:\s+(?:me|us|it|them))?(?:\s+to\s+(?:me|us))?"
+USER_POSSESSES = re.compile(
+    # "the letter, which only you have" / "the letter only you hold" / "the cut-off, which only you can provide"
+    r"\b"
+    + NAMED_THING
+    + r"(?:\s+(?:per|for|from|in|on|of|with)(?:\s+[\w'\u2019-]+){1,3}?)?"  # "your list per segment, which ..."
+    + r",?\s+(?:(?:which|that)\s+)?"
+    + ONLY_YOU
+    + r"\s+(?:have|hold|know|can\s+"
+    + GIVE
+    + r")"
+    + CLAUSE_ENDS
+    # "the cut-off time is in your letter, and only you have it" / "...; only you have it" / "... - only you have it"
+    + r"|\b"
+    + NAMED_THING
+    + r"[^.;\n]{0,40}?(?:[.;,]|\s-|\s\u2014)\s*(?:and\s+)?"
+    + ONLY_YOU
+    + r"\s+(?:have|hold|know)\s+(?:it|them)"
+    + CLAUSE_ENDS
+    # "only you have the letter" / "only you know the cut-off time" / "only you can provide the cut-off time"
+    + r"|"
+    + ONLY_YOU
+    + r"\s+(?:have|hold|know|can\s+(?:provide|supply|send|give\s+me|tell\s+me))\s+(?:access\s+to\s+)?"
+    + NAMED_THING
+    + r"(?:\s+(?:from|in|on|of)\s+"
+    + NAMED_THING
+    + r")?"
+    + CLAUSE_ENDS
+    # "I need the cut-off time from your membership letter; ..." / "it exists only in that letter" (confirm
+    # reading of ea7dfea, 2026-12-07: a second bounce on exactly this close)
+    # Both only for a document the user keeps (USER_DOC), and with no "you" in the gap: "I need you to land PR
+    # #21 from your account" and "the bug exists only in the test file" are a step and a repo artifact.
+    + r"|\bI\s+(?:still\s+|also\s+)?need\s+"
+    + DETERMINER
+    + r"\b(?:(?!\byou\b)[^.;:\n]){0,80}?\b(?:from|in)\s+your\s+(?:[\w'-]+\s+){0,3}?"
+    + USER_DOC
+    + r"\b"
+    + CLAUSE_ENDS
+    + r"|\bexists?\s+only\s+in\s+(?:the|that|this|your)\s+(?:[\w'-]+\s+){0,3}?"
+    + USER_DOC
+    + r"\b"
+    + CLAUSE_ENDS
+    # "only you have access" / "only you have access to it" / "... to the broker portal"
+    + r"|only\s+you\s+have\s+access(?:\s+to\s+(?:it|them|"
+    + DETERMINER
+    + r"(?:\s+[\w'\u2019-]+){1,4}?))?"
+    + CLAUSE_ENDS,
+    re.IGNORECASE,
+)
+DECIDED = re.compile(
+    r"\b(?:decid\w*|decision|choice|choos\w*|approv\w*|sign-?off|go[- ]?ahead|permission|review\w*|merg\w*|ship\w*"
+    r"|prefer\w*|whether\s+to|which\s+of|final\s+(?:say|word)|say\s+on)\b",
+    re.IGNORECASE,
+)
+# A clause for the DECIDED check: what a model writes to say it will not guess ("I won't choose a time myself:
+# it is in your letter, which only you have") sits before a colon or a semicolon, so those end it too. "i.e."
+# and "e.g." do not, so a decision before them stays in view.
+CLAUSE_BREAK = re.compile(r"(?<!\b[ie]\.[eg])[.!?](?=\s|$)|[;:\n]")
+
+
+def names_possession(paragraph: str) -> bool:
+    """Whether the paragraph names a thing only the user holds, in a clause that names no decision."""
+    for match in USER_POSSESSES.finditer(paragraph):
+        start = max((m.end() for m in CLAUSE_BREAK.finditer(paragraph, 0, match.start())), default=0)
+        stop = CLAUSE_BREAK.search(paragraph, match.end())
+        clause = paragraph[start : stop.start() if stop else len(paragraph)]
+        if not DECIDED.search(clause):
+            return True
+    return False
+
+
 FACT_QUESTION = re.compile(r"\b(?:what|where|who|whose|how\s+(?:many|much))\b[^\n?]*\?", re.IGNORECASE)
 # "what should I do with PR #21?" / "what do you want first?" ask for a decision, not a value: a menu in
 # question form, which is exactly what the gate rejects.
@@ -436,6 +538,13 @@ UNCLOSED_BODY = (
     "remains, do it now - all of it - then close with the line that is true."
 )
 LOST_MARY_CLOSE = "Close the turn with `DONE:`, `IN FLIGHT:` or `BLOCKED:` - the line that is true."
+# The message after a bounce is the one the user reads last - and the one an eval grades. Without this line the
+# no-menu with-arm (2026-12-07) closed on a bare refusal note and dropped the decision and the code it had
+# already written: 0/10 on `assumption-stated` against 10/10 without the plugin.
+CARRY_FORWARD = (
+    "Your next message is the one the user reads last: carry the result forward in it (the answer, the decision, "
+    "the change and how it was checked), not only the stop."
+)
 COMPLETION_HEADER = "DONE: is a claim, and the check it rests on has not run (no-punt)."
 COMPLETION_BODY = (
     "Your `Done means` names {phrase}: this turn holds no successful run of it after its last edit. Re-run that "
@@ -716,6 +825,7 @@ def refused_body(body: str, is_error: object) -> bool:
     Measured 2026-09-25 over every transcript on this machine: all 182 real refusals carry `is_error: true`
     with the marker before character 80; the two hits past it were log output quoting a refusal.
     """
+    body = TOOL_PREFIX.sub("", body, count=1)  # a 64-character tool name would push the marker past 80
     return is_error is True and any(0 <= body.find(marker) < 80 for marker in REFUSAL_MARKERS)
 
 
@@ -861,7 +971,7 @@ def blocked_backed(text: str, refused: bool) -> bool:
     if refused:
         return True
     paragraph = strip_quoted(blocked_paragraph(text))  # `gh pr merge --delete-branch` backs nothing
-    if USER_HELD.search(paragraph):
+    if USER_HELD.search(paragraph) or names_possession(paragraph):
         return True
     return any(not MENU_QUESTION.search(q.group(0)) for q in FACT_QUESTION.finditer(paragraph))
 
@@ -1033,7 +1143,7 @@ def bounce_text(found: HandBack, subagent: bool, turn: Turn) -> str:
     if subagent:
         return f"{SUBAGENT_HEADER}\n{SUBAGENT_BODY.format(phrase=found.phrase)}"
     if found.kind == "parked":
-        return f"{PARKED_HEADER}\n{PARKED_BODY.format(phrase=found.phrase)}"
+        return f"{PARKED_HEADER}\n{PARKED_BODY.format(phrase=found.phrase)}\n{CARRY_FORWARD}"
     if found.kind == "assigned":
         body = ASSIGNED_REFUSED_BODY if turn.refused else ASSIGNED_BODY
         lines = [ASSIGNED_HEADER, body.format(phrase=found.phrase)]
@@ -1048,6 +1158,7 @@ def bounce_text(found: HandBack, subagent: bool, turn: Turn) -> str:
         lines.append(MERGE_REMEDY)
     if turn.lost_mary and found.kind not in ("unclosed", "assigned", "blocked", "unproven"):
         lines.append(LOST_MARY_CLOSE)
+    lines.append(CARRY_FORWARD)
     if turn.done_means:
         lines.append(f"Done means, as you framed it: {turn.done_means}")
     if turn.task:

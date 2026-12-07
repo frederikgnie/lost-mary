@@ -201,6 +201,15 @@ DONE_MEANS_LINE = re.compile(r"(?m)^[ \t>*_`-]*DONE MEANS[*_`]*\s*:(.*)$")
 BACKTICK_SPAN = re.compile(r"`([^`\n]+)`")
 BY_SPLIT = re.compile(r"\s+(?:->|=>|\u2192|-\s|\()")  # `BY: pytest -q -> 12 passed` names `pytest -q`
 STATIC_KINDS = frozenset({"lint", "type"})
+DOC_SUFFIXES = (".md", ".markdown", ".rst", ".adoc")  # prose: no check covers it (see needs_validation)
+# Directories whose files tests read, whatever their suffix: golden output, snapshots, doctest files. Matched
+# on the path below the project (the hook's cwd), so a project that itself sits under C:/Users/me/tests/ keeps
+# the exemption; a path outside the project is matched whole, which can only bounce more.
+TEST_DATA_DIR = re.compile(
+    r"(?:^|/)(?:tests?|spec|testdata|test[-_]data|fixtures|__fixtures__|snapshots|__snapshots__|golden|expected)/"
+    r"|\.approved\.\w+$"
+)
+FRONTMATTER = ("---", "+++")  # YAML (Jekyll, skills, graders) and TOML (Hugo)
 # Static checks `classify` files under "test" (a runner's script name) or does not know: they cannot verify
 # behaviour either. Matched on a segment after its env/runner prefix, a path before the tool allowed.
 STATIC_TOOL = re.compile(
@@ -616,8 +625,8 @@ def decide(message: str, evidence: Evidence) -> str | None:
             "the exact command and result, or remove the claim and state plainly "
             "that you did not verify."
         )
-    if not evidence.runs and not DISCLAIMER_RE.search(message):
-        files = sorted(set(evidence.edited))
+    if not evidence.runs and needs_validation(evidence.edited) and not DISCLAIMER_RE.search(message):
+        files = sorted(set(needs_validation(evidence.edited)))
         shown = "\n".join(f"  - {f}" for f in files[:8])
         more = f"\n  ... {len(files) - 8} more" if len(files) > 8 else ""
         return (
@@ -852,6 +861,41 @@ def last_failed(runs: list[Run]) -> Run | None:
     return failed[0] if failed else None
 
 
+def needs_validation(paths: list[str]) -> list[str]:
+    """The edited files a check could cover - prose is not one of them.
+
+    `pycheck-neg-markdown` (2026-12-07, 10 runs per arm): a turn that only wrote CHANGELOG.md was bounced for
+    running no validation in every with-arm run, and the apology that followed talked about lint and type checks
+    that had nothing to check - 0/10 on the control's no-checker-talk against 10/10 without the plugin. Config
+    (`.json`, `.toml`, `.yaml`) still counts: it changes what code does. So does prose-shaped config (PR #48
+    reviews): `.txt` is not prose at all - requirements, constraints, CMakeLists, runtime.txt, meson options,
+    pytest's `test*.txt` doctests and golden files all use it - nor is anything under a test-data directory, nor
+    markdown that opens with YAML frontmatter (agents, skills, eval graders, which tools parse and tests compile;
+    a UTF-8 BOM in front does not hide it). A file that cannot be read counts, so the exemption can only ever be
+    narrower than the bounce. Known gap, accepted: a plain markdown file a test parses by its format (this
+    repository's tests read global-CLAUDE.md and ENFORCEMENT.md) passes as prose; the full suite before a merge
+    still catches it.
+    """
+    return [p for p in paths if not is_prose(p)]
+
+
+def is_prose(path: str) -> bool:
+    posix = path.replace("\\", "/").lower()
+    try:
+        below = Path(path).resolve().relative_to(Path.cwd().resolve()).as_posix().lower()
+    except (OSError, ValueError):
+        below = posix
+    if not posix.endswith(DOC_SUFFIXES) or TEST_DATA_DIR.search(below):
+        return False
+    if posix.endswith((".md", ".markdown")):
+        try:
+            with open(path, encoding="utf-8-sig", errors="replace") as handle:
+                return handle.readline().rstrip() not in FRONTMATTER
+        except OSError:
+            return False
+    return True
+
+
 def decide_lead(message: str, turn: Evidence, session: Evidence) -> str | None:
     """Block reason for the lead's final message, or None. Turn evidence for A and C, session runs for claims."""
     if turn.edited:
@@ -862,8 +906,8 @@ def decide_lead(message: str, turn: Evidence, session: Evidence) -> str | None:
                 f"  $ {failed.command}\n  {failed.snippet[:200]}\n"
                 "Fix and re-run, or report the failure honestly."
             )
-        if not turn.runs and not DISCLAIMER_RE.search(message):
-            files = sorted(set(turn.edited))
+        if not turn.runs and needs_validation(turn.edited) and not DISCLAIMER_RE.search(message):
+            files = sorted(set(needs_validation(turn.edited)))
             shown = "\n".join(f"  - {f}" for f in files[:8])
             more = f"\n  ... {len(files) - 8} more" if len(files) > 8 else ""
             return (

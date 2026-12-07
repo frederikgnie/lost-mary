@@ -775,6 +775,10 @@ def main(argv: list[str] | None = None, prs: PrLookup | None = None) -> int:
     if args.json:
         print(json.dumps({"rows": [asdict(r) for r in rows], "summary": totals}, indent=2))
         return code
+    # A SessionStart hook's stdout joins the session's context: say nothing unless something happened
+    # (the eval traces carried "0 repos, 0 entries ..." into every with-arm session, 2026-12-07).
+    if args.hook and not (totals["removed"] or totals["failed"] or skipped):
+        return code
     for r in rows:
         print(f"{r.verdict:<9}  {r.path}  {r.branch}  {r.reason}")
     tail = "" if args.apply else " (dry run - pass --apply to remove)"
