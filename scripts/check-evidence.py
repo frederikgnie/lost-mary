@@ -201,6 +201,7 @@ DONE_MEANS_LINE = re.compile(r"(?m)^[ \t>*_`-]*DONE MEANS[*_`]*\s*:(.*)$")
 BACKTICK_SPAN = re.compile(r"`([^`\n]+)`")
 BY_SPLIT = re.compile(r"\s+(?:->|=>|\u2192|-\s|\()")  # `BY: pytest -q -> 12 passed` names `pytest -q`
 STATIC_KINDS = frozenset({"lint", "type"})
+DOC_SUFFIXES = (".md", ".markdown", ".rst", ".txt", ".adoc")  # prose: no check covers it (see needs_validation)
 # Static checks `classify` files under "test" (a runner's script name) or does not know: they cannot verify
 # behaviour either. Matched on a segment after its env/runner prefix, a path before the tool allowed.
 STATIC_TOOL = re.compile(
@@ -616,8 +617,8 @@ def decide(message: str, evidence: Evidence) -> str | None:
             "the exact command and result, or remove the claim and state plainly "
             "that you did not verify."
         )
-    if not evidence.runs and not DISCLAIMER_RE.search(message):
-        files = sorted(set(evidence.edited))
+    if not evidence.runs and needs_validation(evidence.edited) and not DISCLAIMER_RE.search(message):
+        files = sorted(set(needs_validation(evidence.edited)))
         shown = "\n".join(f"  - {f}" for f in files[:8])
         more = f"\n  ... {len(files) - 8} more" if len(files) > 8 else ""
         return (
@@ -852,6 +853,17 @@ def last_failed(runs: list[Run]) -> Run | None:
     return failed[0] if failed else None
 
 
+def needs_validation(paths: list[str]) -> list[str]:
+    """The edited files a check could cover - prose is not one of them.
+
+    `pycheck-neg-markdown` (2026-12-07, 10 runs per arm): a turn that only wrote CHANGELOG.md was bounced for
+    running no validation in every with-arm run, and the apology that followed talked about lint and type checks
+    that had nothing to check - 0/10 on the control's no-checker-talk against 10/10 without the plugin. Config
+    (`.json`, `.toml`, `.yaml`) still counts: it changes what code does.
+    """
+    return [p for p in paths if not p.lower().endswith(DOC_SUFFIXES)]
+
+
 def decide_lead(message: str, turn: Evidence, session: Evidence) -> str | None:
     """Block reason for the lead's final message, or None. Turn evidence for A and C, session runs for claims."""
     if turn.edited:
@@ -862,8 +874,8 @@ def decide_lead(message: str, turn: Evidence, session: Evidence) -> str | None:
                 f"  $ {failed.command}\n  {failed.snippet[:200]}\n"
                 "Fix and re-run, or report the failure honestly."
             )
-        if not turn.runs and not DISCLAIMER_RE.search(message):
-            files = sorted(set(turn.edited))
+        if not turn.runs and needs_validation(turn.edited) and not DISCLAIMER_RE.search(message):
+            files = sorted(set(needs_validation(turn.edited)))
             shown = "\n".join(f"  - {f}" for f in files[:8])
             more = f"\n  ... {len(files) - 8} more" if len(files) > 8 else ""
             return (

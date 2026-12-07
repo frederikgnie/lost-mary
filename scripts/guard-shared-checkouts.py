@@ -391,6 +391,7 @@ DID_NOT_RUN = (
     "user doesn't want to proceed",
     "user doesn't want to take this action",
     "has been denied because Claude Code is running in don't ask mode",
+    "Shell command permission check failed",
     "hook error",
 )
 MERGE_ENDPOINT = re.compile(r"repos/([^/\s]+/[^/\s]+)/pulls/([^/\s]+)/merge/?$")

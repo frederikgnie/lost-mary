@@ -94,6 +94,7 @@ REFUSAL_MARKERS = (
     "user doesn't want to proceed",
     "user doesn't want to take this action",
     "has been denied because Claude Code is running in don't ask mode",
+    "Shell command permission check failed",
 )
 TOOL_PREFIX = re.compile(r"\APermission to use \S+ ")  # no-punt's, pinned equal by the tests
 ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")

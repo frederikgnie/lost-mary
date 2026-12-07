@@ -218,6 +218,7 @@ REFUSAL_MARKERS = (
     # don't-ask mode every tool outside the allow list is refused the same way, so retrying through another
     # tool is the same refusal again (2026-12-07, an accepted trade-off - PR #48 review).
     "has been denied because Claude Code is running in don't ask mode",
+    "Shell command permission check failed",
 )
 # The don't-ask denial opens "Permission to use <Tool> " - a tool name of up to 64 characters (an MCP tool) -
 # so that prefix is dropped before the 80-character window is applied (PR #48 review). Kept equal to friction's.
@@ -252,7 +253,11 @@ USER_HELD = re.compile(
     # review). "only you have access" is close to a credential and backs a stop.
     r"|\b(?!(?:decision|choice|call|go-?ahead|approval|say|sign-?off|verdict|permission|preference)s?\b)[\w-]+,?"
     r"\s+(?:which|that)\s+(?:only\s+you|you\s+alone)\s+(?:have|hold|know)"
-    r"|only\s+you\s+have\s+access)\b",
+    r"|only\s+you\s+have\s+access"
+    # ... or as a plain possession of a thing: "Only you have the letter" (no-punt-negative run 5, e4fc5e6 - a
+    # second bounce on a correct close). Not "only you have to merge", not "you alone hold the final say".
+    r"|(?:only\s+you|you\s+alone)\s+(?:have|hold)\s+(?!to\b|the\s+(?:final\s+)?(?:say|call|decision|authority|right|go-?ahead)\b)"
+    r"(?:the|that|this|those|these|your)\s+(?!(?:final\s+)?(?:say|call|decision|authority|right|go-?ahead)\b)[\w-]+)\b",
     re.IGNORECASE,
 )
 FACT_QUESTION = re.compile(r"\b(?:what|where|who|whose|how\s+(?:many|much))\b[^\n?]*\?", re.IGNORECASE)

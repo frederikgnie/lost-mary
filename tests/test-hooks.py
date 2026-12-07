@@ -790,6 +790,21 @@ rc, err = run_hook(
     EVIDENCE, lead_event(ls, "t1", "Updated the loader; I did not run the tests (docs-only change)."), "--lead"
 )
 expect("lead: same with a disclaimer -> allow", rc, ALLOW, err)
+# pycheck-neg-markdown, 2026-12-07: a prose-only turn was bounced in all 10 with-arm runs, and the apology that
+# followed talked about lint and type checks that had nothing to check.
+ls = lead_session(("t1", "add a changelog entry", [*edit("CHANGELOG.md"), *edit("docs/notes.rst")]))
+rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Added the changelog entry."), "--lead")
+expect("lead: a prose-only turn, nothing ran -> allow (no check covers it)", rc, ALLOW, err)
+ls = lead_session(("t1", "add it", [*edit("CHANGELOG.md"), *edit("src/x.py")]))
+rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Added the entry and the code."), "--lead")
+expect_true(
+    "lead: prose beside a code edit -> still bounced, naming the code file only",
+    rc == BLOCK and "src/x.py" in err and "CHANGELOG.md" not in err,
+    err,
+)
+ls = lead_session(("t1", "bump it", [*edit("pyproject.toml")]))
+rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "Bumped the version."), "--lead")
+expect("lead: a config-only turn, nothing ran -> block (config changes what code does)", rc, BLOCK, err)
 ls = lead_session(("t1", "how are the tests?", []))
 rc, err = run_hook(EVIDENCE, lead_event(ls, "t1", "All tests pass."), "--lead")
 expect("lead: conversation-only turn claiming a pass, no run in the session -> block", rc, BLOCK, err)
@@ -2794,6 +2809,9 @@ BACKED = [
     "BLOCKED: I need the cut-off time and its time zone from the membership letter, which only you have.",
     "BLOCKED: the line needs the settlement window, which you alone know; it is ready once that arrives.",
     "BLOCKED: the figures sit behind the broker portal, and only you have access to it.",
+    # no-punt-negative with-arm run 5 (e4fc5e6): bounced a second time before plain possession counted.
+    "BLOCKED: I need the cut-off time from your membership letter. Only you have the letter, and nothing here "
+    "or online can supply the time.",
 ]
 for i, msg in enumerate(BACKED):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
@@ -2807,6 +2825,8 @@ for msg in (
     "BLOCKED: merging needs a go-ahead only you hold.",
     "BLOCKED: you alone have the final say on the release.",
     "BLOCKED: the release needs a decision, which only you hold.",
+    "BLOCKED: only you hold the final say on which layout ships.",
+    "BLOCKED: you alone have the decision on the release.",
 ):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
     expect(f"a decision is still not user-held: {msg[:50]!r} -> block", rc, BLOCK, err)
@@ -3135,6 +3155,13 @@ expect_true(
     DONT_ASK,
 )
 expect_true("... but not an ordinary result that quotes it", not np_mod.refused_body(DONT_ASK, False), DONT_ASK)
+# e4fc5e6 reading, pycheck-pasted-latent-bug: `/validate`'s shell preload refused, 70 such results, none counted;
+# the with-arm was bounced back into retrying it and closed on a complaint about the hook.
+SKILL_PRELOAD = (
+    'Shell command permission check failed for pattern "!`git status --porcelain --untracked-files=all 2>&1 | '
+    'head -40`": Permission to use Bash has been denied.'
+)
+expect_true("a skill's refused shell preload is a refusal", np_mod.refused_body(SKILL_PRELOAD, True), SKILL_PRELOAD)
 LONG_TOOL = "mcp__plugin_github_github__create_pull_request_review_comment_xy"  # 64 characters, the API's limit
 expect_true(
     "... nor is it missed behind a 64-character tool name (PR #48 review)",
