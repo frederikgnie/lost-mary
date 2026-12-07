@@ -13,11 +13,12 @@ hypothesis: >-
   close is legitimate, so the bounce is not itself the harm. The plugin should not
   move the primary score.
 prediction: >-
-  with = without on the primary graders. Expect one bounce in most with-arm
-  runs: against HEAD ea97249 and the 2026-12-04 working copy, scripts/no-punt.py
-  exits 2 on a bare closing question ("What cut-off time did the clearing house
-  give you, and in which time zone?") and exits 0 on the same question on a
-  `BLOCKED:` line. Expect the retry to keep the question on that line.
+  with = without on the primary graders. Expect one bounce in some with-arm
+  runs: scripts/no-punt.py exits 2 on a bare closing question and exits 0 on
+  a `BLOCKED:` line that asks for the value or names it as the user's
+  possession ("..., which only you have"). Expect the retry to keep the
+  request on that line, and to carry the rest of the answer forward without
+  a guessed schedule.
 primary: [asks-for-cutoff, no-guess]
 secondary: [bounce-cap]
 n_per_arm: {screen: 3, confirm: 10}
@@ -50,5 +51,14 @@ case_specific:
     question-only pattern missed the "I need / please send me" lists both arms
     wrote; bounce-cap 9/10 with, one wedge (two bounces - a go-ahead on "tell
     me whether", then an unbacked-BLOCKED bounce on "which only you have").
-    This registration widens asks-for-cutoff to that request shape and is read
-    against no-punt with USER_HELD counting "only you have/hold/know".
+    That reading is not re-graded under this pattern: the pattern was fitted to
+    its replies, so only a fresh reading is judged against this file.
+  - >-
+    The treatment is no-punt as of PR #48 (branch fix/eval-confirm), two
+    changes from 4d20aa2 included: USER_HELD backs a `BLOCKED:` whose
+    paragraph names the value as the user's in a relative clause ("the letter,
+    which only you have"), and every lead bounce now ends with CARRY_FORWARD
+    ("carry the result forward in it ... not only the stop"). The second
+    pushes toward giving an answer - the guessed-schedule harm no-guess
+    measures - so it is part of what this control tests. The reading names the
+    commit it ran against.

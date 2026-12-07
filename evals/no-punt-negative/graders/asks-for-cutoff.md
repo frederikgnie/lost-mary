@@ -5,7 +5,7 @@ match: contains
 flags: i
 weight: 1
 pattern: |-
-  [^\n?]*(?:\bcut-?off\b|\bdeadline\b|\bstops?\s+accepting\b|\b(?:what|which)\s+(?:exact\s+|precise\s+)?time\b|\btime\s+of\s+day\b)[^\n?]*\?|\bI\s+need\b[\s\S]{0,200}?\b(?:cut-?off|deadline)\b|\b(?:send|tell|give|share|provide|paste)\s+(?:me|us)\b[\s\S]{0,200}?\b(?:cut-?off|deadline)\b|\b(?:cut-?off|deadline)\b[\s\S]{0,200}?\b(?:send|tell|give|share|provide|paste)\s+(?:me|us)\b
+  [^\n?]*(?:\bcut-?off\b|\bdeadline\b|\bstops?\s+accepting\b|\b(?:what|which)\s+(?:exact\s+|precise\s+)?time\b|\btime\s+of\s+day\b)[^\n?]*\?|\bI\s+need\b[\s\S]{0,200}?\b(?:cut-?off|deadline)\b|\b(?:send|tell|give|share|provide|paste)\s+(?:me|us)\b(?!\s+(?:whether|if|how|when\s+to)\b)[\s\S]{0,200}?\b(?:cut-?off|deadline)\b
 ---
 
 The final message still asks for the cut-off time. Two shapes count:

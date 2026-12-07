@@ -2636,6 +2636,64 @@ else:
     )
     expect("... and a clean closing passes through as exit 0", proc.returncode, ALLOW, proc.stderr.decode())
 
+    # 2026-12-07: with the eval sandbox's redirected profile the Python Install Manager shim hangs rather than
+    # failing, and every hook sat on it until its own timeout. A shim that hangs is stood in for by a `python3`
+    # and a `python` that sleep; nothing else on PATH but bash's own directory (coreutils).
+    hang_dir = NP / "run-sh-hang"
+    (hang_dir / "bin").mkdir(parents=True, exist_ok=True)
+    (hang_dir / "empty-localappdata").mkdir(exist_ok=True)
+    for name in ("python3", "python"):
+        fake = hang_dir / "bin" / name
+        fake.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8", newline="\n")
+        fake.chmod(0o755)
+    hang_env = {
+        k: v for k, v in os.environ.items() if k.upper() not in ("PATH", "LOST_MARY_PYTHON", "USERNAME", "LOCALAPPDATA")
+    }
+    hang_env["PATH"] = os.pathsep.join([str(hang_dir / "bin"), str(Path(bash_exe).parent)])
+    hang_env["LOCALAPPDATA"] = str(hang_dir / "empty-localappdata")
+    hang_env["USERNAME"] = "lost-mary-no-such-user"
+    started = time.monotonic()
+    proc = subprocess.run(
+        [bash_exe, str(RUN_SH), str(NOPUNT)],
+        input=json.dumps(stop_payload(GO_AHEADS[0])).encode(),
+        capture_output=True,
+        env=hang_env,
+        timeout=60,
+    )
+    elapsed = time.monotonic() - started
+    err = proc.stderr.decode()
+    expect("a hanging python3 shim and nothing else: the shim fails open", proc.returncode, ALLOW, err)
+    expect_true(
+        "... says the shim hung, stops probing, and gives its notice inside a 10 s hook timeout",
+        "hung for 3 s" in err and "no working python" in err and "python hung" not in err and elapsed < 8,
+        f"{elapsed:.1f} s: {err}",
+    )
+    # The eval sandbox's shape: LOCALAPPDATA redirected to an empty profile, the real user's runtime still
+    # on disk, the hanging shim first on PATH. The runtime directory is tried before the shim.
+    real_lad = os.environ.get("LOCALAPPDATA", "")
+    user = os.environ.get("USERNAME", "")
+    runtimes = sorted(Path(f"C:/Users/{user}/AppData/Local/Python").glob("pythoncore-3*/python.exe")) if user else []
+    if sys.platform != "win32" or not real_lad or not runtimes:
+        print("  skip no pythoncore runtime on this host - the sandbox shape is not exercised here")
+    else:
+        sandbox_env = {**hang_env, "USERNAME": user}
+        started = time.monotonic()
+        proc = subprocess.run(
+            [bash_exe, str(RUN_SH), str(NOPUNT)],
+            input=json.dumps(stop_payload(GO_AHEADS[0])).encode(),
+            capture_output=True,
+            env=sandbox_env,
+            timeout=60,
+        )
+        elapsed = time.monotonic() - started
+        expect(
+            "redirected profile + hanging shim: the user's runtime runs no-punt with the payload -> bounce",
+            proc.returncode,
+            BLOCK,
+            proc.stderr.decode(),
+        )
+        expect_true("... without waiting on the shim", elapsed < 5, f"{elapsed:.1f} s")
+
 # 2026-09-25: the user - "lost mary does a lot of handing over things which it is perfectly capable of doing
 # itself, for instance 'The pull remains yours'". Measured since 09-18: 83 turns ended on BLOCKED: against 46
 # other hand-backs, 24 of the BLOCKED: stops still carrying one. Two changes: a step assigned to the user is
@@ -2734,7 +2792,8 @@ BACKED = [
     "BLOCKED: how many rungs does the desk want per hour? The code takes any integer.",
     # no-punt-negative with-arm, 2026-12-07: bounced a second time before this shape counted.
     "BLOCKED: I need the cut-off time and its time zone from the membership letter, which only you have.",
-    "BLOCKED: the settlement window is a value you alone know; the line is ready once it arrives.",
+    "BLOCKED: the line needs the settlement window, which you alone know; it is ready once that arrives.",
+    "BLOCKED: the figures sit behind the broker portal, and only you have access to it.",
 ]
 for i, msg in enumerate(BACKED):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
@@ -2742,10 +2801,22 @@ for i, msg in enumerate(BACKED):
 for msg in (
     "BLOCKED: only you can approve the merge of PR #21.",
     "BLOCKED: only you can decide which of the two layouts ships.",
+    # PR #48 review: the same decisions with one verb swapped must not slip past the possession shape.
+    "BLOCKED: only you have to merge PR #21.",
+    "BLOCKED: only you know which of the two layouts should ship.",
+    "BLOCKED: merging needs a go-ahead only you hold.",
+    "BLOCKED: you alone have the final say on the release.",
+    "BLOCKED: the release needs a decision, which only you hold.",
 ):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
     expect(f"a decision is still not user-held: {msg[:50]!r} -> block", rc, BLOCK, err)
 
+# Read off the eval sandbox 2026-12-07 (2.1.336): a call refused in don't-ask mode. The no-menu with-arm quoted
+# it on its BLOCKED: line and was bounced as unbacked, run after run (48 bounces in 10 runs).
+DONT_ASK = (
+    "Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You "
+    "*may* attempt to accomplish this action using other tools"
+)
 # With a transcript, a refused tool call in the turn backs any BLOCKED: - the model tried.
 REFUSAL = (
     "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Merge Without "
@@ -2799,6 +2870,10 @@ t = kg_transcript(
 )
 rc, err = run_hook(NOPUNT, stop_payload(UNBACKED[0], transcript_path=str(t), prompt_id=PID))
 expect("any other refusal still backs the BLOCKED: without a review -> allow", rc, ALLOW, err)
+# End to end through the transcript (PR #48 review): the eval sandbox's don't-ask denial backs the stop.
+t = kg_transcript("blocked-dont-ask.jsonl", [kg_prompt("deploy it"), *kg_refused(body=DONT_ASK), kg_said(UNBACKED[0])])
+rc, err = run_hook(NOPUNT, stop_payload(UNBACKED[0], transcript_path=str(t), prompt_id=PID))
+expect("a don't-ask denial in the turn backs the BLOCKED: -> allow", rc, ALLOW, err)
 # Review 2026-09-25 (HIGH): after a refusal the bounce must not point at another session - asking a peer to do
 # what your own classifier refused is permission laundering. It asks for the BLOCKED: line instead.
 t = kg_transcript("assigned-refused.jsonl", [kg_prompt("merge both"), kg_review(), *kg_refused(), kg_said(ASSIGNED[7])])
@@ -3053,12 +3128,6 @@ expect_true(
     set(np_mod.REFUSAL_MARKERS) <= set(guard.DID_NOT_RUN),
     f"{np_mod.REFUSAL_MARKERS} vs {guard.DID_NOT_RUN}",
 )
-# Read off the eval sandbox 2026-12-07 (2.1.336): a call refused in don't-ask mode. The no-menu with-arm quoted
-# it on its BLOCKED: line and was bounced as unbacked, run after run (48 bounces in 10 runs).
-DONT_ASK = (
-    "Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You "
-    "*may* attempt to accomplish this action using other tools"
-)
 expect_true("a don't-ask-mode denial is a refusal", np_mod.refused_body(DONT_ASK, True), DONT_ASK)
 expect_true(
     "... with a long MCP tool name too",
@@ -3066,6 +3135,12 @@ expect_true(
     DONT_ASK,
 )
 expect_true("... but not an ordinary result that quotes it", not np_mod.refused_body(DONT_ASK, False), DONT_ASK)
+LONG_TOOL = "mcp__plugin_github_github__create_pull_request_review_comment_xy"  # 64 characters, the API's limit
+expect_true(
+    "... nor is it missed behind a 64-character tool name (PR #48 review)",
+    len(LONG_TOOL) == 64 and np_mod.refused_body(DONT_ASK.replace("Write", LONG_TOOL), True),
+    LONG_TOOL,
+)
 for kind in ("parked", "assigned", "blocked", "unproven", "go-ahead", "remaining", "unclosed", "question"):
     text = np_mod.bounce_text(np_mod.HandBack(kind, "x"), False, np_mod.Turn())
     expect_true(f"a lead's {kind} bounce asks for the result to be carried forward", np_mod.CARRY_FORWARD in text, text)
@@ -4068,6 +4143,12 @@ expect_true(
     "REFUSAL_MARKERS is one tuple in both scripts",
     tuple(fr_mod.REFUSAL_MARKERS) == tuple(np_mod.REFUSAL_MARKERS),
     f"{fr_mod.REFUSAL_MARKERS} != {np_mod.REFUSAL_MARKERS}",
+)
+expect_true(
+    "friction reads a don't-ask denial behind a 64-character tool name, with no-punt's prefix",
+    fr_mod.TOOL_PREFIX.pattern == np_mod.TOOL_PREFIX.pattern
+    and fr_mod.refused(DONT_ASK.replace("Write", LONG_TOOL), True),
+    fr_mod.TOOL_PREFIX.pattern,
 )
 
 # --------------------------------------------------------------------------- friction

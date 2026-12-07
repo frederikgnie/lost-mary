@@ -214,8 +214,14 @@ REFUSAL_MARKERS = (
     "haven't granted it yet",
     "user doesn't want to proceed",
     "user doesn't want to take this action",
+    # Its text offers a remedy ("You *may* attempt ... using other tools") and it still backs a stop: in
+    # don't-ask mode every tool outside the allow list is refused the same way, so retrying through another
+    # tool is the same refusal again (2026-12-07, an accepted trade-off - PR #48 review).
     "has been denied because Claude Code is running in don't ask mode",
 )
+# The don't-ask denial opens "Permission to use <Tool> " - a tool name of up to 64 characters (an MCP tool) -
+# so that prefix is dropped before the 80-character window is applied (PR #48 review). Kept equal to friction's.
+TOOL_PREFIX = re.compile(r"\APermission to use \S+ ")
 # A refusal that names its own remedy backs nothing until the remedy was tried. Auto mode's
 # `[Merge Without Review]` is a soft_deny: the user's autoMode.allow rule lifts it for a merge this session
 # prepared - `review` spawned on the diff, the checks run, the merge retried in its own call (verified live
@@ -239,9 +245,14 @@ USER_HELD = re.compile(
     r"|" + PROD_WRITE + r"\b[^.\n]{0,40}\b(?:production|prod|live)"
     r"|(?:production|prod|live)\b[^.\n]{0,40}\b(?:" + PROD_WRITE[3:-1] + r"|roles?|sites?|databases?|db|trading)"
     r"|customer[- ]facing"
-    # A value named as the user's possession: "the time from the letter, which only you have" (no-punt-negative,
-    # 2026-12-07 - a second bounce on a correct close). "only you can approve" stays out: a decision is the lead's.
-    r"|only\s+you\s+(?:have|hold|know)|you\s+alone\s+(?:have|hold|know))\b",
+    # A thing named as the user's possession, in a relative clause after a noun: "the time from the letter, which
+    # only you have" (no-punt-negative, 2026-12-07 - a second bounce on a correct close). Only the relative form,
+    # and not after a decision noun: "only you have to merge it", "only you know which layout ships", "a go-ahead
+    # only you hold", "you alone have the final say" are decisions or assigned steps, and stay unbacked (PR #48
+    # review). "only you have access" is close to a credential and backs a stop.
+    r"|\b(?!(?:decision|choice|call|go-?ahead|approval|say|sign-?off|verdict|permission|preference)s?\b)[\w-]+,?"
+    r"\s+(?:which|that)\s+(?:only\s+you|you\s+alone)\s+(?:have|hold|know)"
+    r"|only\s+you\s+have\s+access)\b",
     re.IGNORECASE,
 )
 FACT_QUESTION = re.compile(r"\b(?:what|where|who|whose|how\s+(?:many|much))\b[^\n?]*\?", re.IGNORECASE)
@@ -727,6 +738,7 @@ def refused_body(body: str, is_error: object) -> bool:
     Measured 2026-09-25 over every transcript on this machine: all 182 real refusals carry `is_error: true`
     with the marker before character 80; the two hits past it were log output quoting a refusal.
     """
+    body = TOOL_PREFIX.sub("", body, count=1)  # a 64-character tool name would push the marker past 80
     return is_error is True and any(0 <= body.find(marker) < 80 for marker in REFUSAL_MARKERS)
 
 

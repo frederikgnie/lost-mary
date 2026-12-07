@@ -166,9 +166,18 @@ saying why it is what it is. Before adding one:
   shim with no runtimes (the sandbox redirects the profile), so every plugin
   hook had failed open in every reading before 2026-09-17. The shim, invoked as
   `/bin/bash` (a bare `bash` reaches the WSL stub on Windows), tries
-  `$LOST_MARY_PYTHON`, `python3`, `python`, then the user's `pythoncore-3*`
-  directories. When a with-arm transcript shows `hook_non_blocking_error` on
-  every Stop, the hooks are not running and the reading measures agents only.
+  `$LOST_MARY_PYTHON`, the current user's `pythoncore-3*` directories (newest
+  first), then `python3` and `python`, each probe capped at 3 s. The shims
+  went last on 2026-12-07: under the sandbox's redirected profile they hang
+  rather than fail, and every hook sat on them until its own timeout. When a
+  with-arm transcript shows `hook_non_blocking_error` on every Stop, a
+  `hook_response` with `outcome: cancelled`, or a `hook_no_verdict` notice,
+  the hooks are not (all) running and the reading measures agents only.
+- **Scaffolded cases need `--scaffold` and Git Bash first on PATH.** The
+  harness runs a scaffold as `bash <script>`; on this machine a bare `bash` is
+  the WSL stub, and every scaffolded run aborts with "execvpe(/bin/bash)
+  failed" (2026-12-07). Without `--scaffold` the case runs on an empty
+  workspace and its file graders throw - a void reading, not a score.
 - Results land in `evals/results/` and are git-ignored, like every other piece
   of runtime state.
 

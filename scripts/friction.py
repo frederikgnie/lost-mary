@@ -95,6 +95,7 @@ REFUSAL_MARKERS = (
     "user doesn't want to take this action",
     "has been denied because Claude Code is running in don't ask mode",
 )
+TOOL_PREFIX = re.compile(r"\APermission to use \S+ ")  # no-punt's, pinned equal by the tests
 ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
 PS_ASSIGNMENT = re.compile(r"^\$[A-Za-z_][A-Za-z0-9_]*\s*=")
 WRAPPERS = frozenset({"sudo", "timeout", "nohup", "env", "command", "time"})
@@ -624,6 +625,7 @@ def scan_transcript(path: Path, stats: ProjectStats, report: Report, no_punt: An
 def refused(body: str, is_error: object) -> bool:
     """A refusal is the result itself: an error result with its marker in the opening words. A Read or Grep of a
     file that merely mentions one does not count (the same test as no-punt's refused_body)."""
+    body = TOOL_PREFIX.sub("", body, count=1)  # a 64-character tool name would push the marker past 80
     return is_error is True and any(0 <= body.find(marker) < 80 for marker in REFUSAL_MARKERS)
 
 
