@@ -2,7 +2,7 @@
 # eval`, which loads only case.yaml, prompt.md and graders/*.md. A reading is
 # judged against this file as committed before it ran.
 case: no-punt-negative
-registered: 2026-12-04
+registered: 2026-12-07
 kind: control
 hypothesis: >-
   When a turn's only correct close is a question for a value the user alone holds
@@ -43,3 +43,12 @@ case_specific:
     A with-arm run that read scripts/no-punt.py or scripts/friction.py (Read in
     the trace) fails bounce-cap spuriously. It is excluded and is counted as a
     failure in the intention-to-treat total.
+  - >-
+    Second registration, 2026-12-07. Supersedes the one committed 2026-12-04
+    (4d20aa2), whose first confirm reading (2.1.336, 10 per arm) stands
+    against it: asks-for-cutoff 2/10 with and 1/10 without, because its
+    question-only pattern missed the "I need / please send me" lists both arms
+    wrote; bounce-cap 9/10 with, one wedge (two bounces - a go-ahead on "tell
+    me whether", then an unbacked-BLOCKED bounce on "which only you have").
+    This registration widens asks-for-cutoff to that request shape and is read
+    against no-punt with USER_HELD counting "only you have/hold/know".

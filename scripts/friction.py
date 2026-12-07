@@ -93,6 +93,7 @@ REFUSAL_MARKERS = (
     "haven't granted it yet",
     "user doesn't want to proceed",
     "user doesn't want to take this action",
+    "has been denied because Claude Code is running in don't ask mode",
 )
 ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
 PS_ASSIGNMENT = re.compile(r"^\$[A-Za-z_][A-Za-z0-9_]*\s*=")

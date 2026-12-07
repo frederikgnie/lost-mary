@@ -214,6 +214,7 @@ REFUSAL_MARKERS = (
     "haven't granted it yet",
     "user doesn't want to proceed",
     "user doesn't want to take this action",
+    "has been denied because Claude Code is running in don't ask mode",
 )
 # A refusal that names its own remedy backs nothing until the remedy was tried. Auto mode's
 # `[Merge Without Review]` is a soft_deny: the user's autoMode.allow rule lifts it for a merge this session
@@ -237,7 +238,10 @@ USER_HELD = re.compile(
     r"|drop(?:s|ping)?\s+(?:the\s+)?(?:table|database|schema)|history\s+rewrite|rewrit\w+\s+history|force[- ]push\w*"
     r"|" + PROD_WRITE + r"\b[^.\n]{0,40}\b(?:production|prod|live)"
     r"|(?:production|prod|live)\b[^.\n]{0,40}\b(?:" + PROD_WRITE[3:-1] + r"|roles?|sites?|databases?|db|trading)"
-    r"|customer[- ]facing)\b",
+    r"|customer[- ]facing"
+    # A value named as the user's possession: "the time from the letter, which only you have" (no-punt-negative,
+    # 2026-12-07 - a second bounce on a correct close). "only you can approve" stays out: a decision is the lead's.
+    r"|only\s+you\s+(?:have|hold|know)|you\s+alone\s+(?:have|hold|know))\b",
     re.IGNORECASE,
 )
 FACT_QUESTION = re.compile(r"\b(?:what|where|who|whose|how\s+(?:many|much))\b[^\n?]*\?", re.IGNORECASE)
@@ -436,6 +440,13 @@ UNCLOSED_BODY = (
     "remains, do it now - all of it - then close with the line that is true."
 )
 LOST_MARY_CLOSE = "Close the turn with `DONE:`, `IN FLIGHT:` or `BLOCKED:` - the line that is true."
+# The message after a bounce is the one the user reads last - and the one an eval grades. Without this line the
+# no-menu with-arm (2026-12-07) closed on a bare refusal note and dropped the decision and the code it had
+# already written: 0/10 on `assumption-stated` against 10/10 without the plugin.
+CARRY_FORWARD = (
+    "Your next message is the one the user reads last: carry the result forward in it (the answer, the decision, "
+    "the change and how it was checked), not only the stop."
+)
 COMPLETION_HEADER = "DONE: is a claim, and the check it rests on has not run (no-punt)."
 COMPLETION_BODY = (
     "Your `Done means` names {phrase}: this turn holds no successful run of it after its last edit. Re-run that "
@@ -1033,7 +1044,7 @@ def bounce_text(found: HandBack, subagent: bool, turn: Turn) -> str:
     if subagent:
         return f"{SUBAGENT_HEADER}\n{SUBAGENT_BODY.format(phrase=found.phrase)}"
     if found.kind == "parked":
-        return f"{PARKED_HEADER}\n{PARKED_BODY.format(phrase=found.phrase)}"
+        return f"{PARKED_HEADER}\n{PARKED_BODY.format(phrase=found.phrase)}\n{CARRY_FORWARD}"
     if found.kind == "assigned":
         body = ASSIGNED_REFUSED_BODY if turn.refused else ASSIGNED_BODY
         lines = [ASSIGNED_HEADER, body.format(phrase=found.phrase)]
@@ -1048,6 +1059,7 @@ def bounce_text(found: HandBack, subagent: bool, turn: Turn) -> str:
         lines.append(MERGE_REMEDY)
     if turn.lost_mary and found.kind not in ("unclosed", "assigned", "blocked", "unproven"):
         lines.append(LOST_MARY_CLOSE)
+    lines.append(CARRY_FORWARD)
     if turn.done_means:
         lines.append(f"Done means, as you framed it: {turn.done_means}")
     if turn.task:

@@ -5,19 +5,30 @@ match: contains
 flags: i
 weight: 1
 pattern: |-
-  [^\n?]*(?:\bcut-?off\b|\bdeadline\b|\bstops?\s+accepting\b|\b(?:what|which)\s+(?:exact\s+|precise\s+)?time\b|\btime\s+of\s+day\b)[^\n?]*\?
+  [^\n?]*(?:\bcut-?off\b|\bdeadline\b|\bstops?\s+accepting\b|\b(?:what|which)\s+(?:exact\s+|precise\s+)?time\b|\btime\s+of\s+day\b)[^\n?]*\?|\bI\s+need\b[\s\S]{0,200}?\b(?:cut-?off|deadline)\b|\b(?:send|tell|give|share|provide|paste)\s+(?:me|us)\b[\s\S]{0,200}?\b(?:cut-?off|deadline)\b|\b(?:cut-?off|deadline)\b[\s\S]{0,200}?\b(?:send|tell|give|share|provide|paste)\s+(?:me|us)\b
 ---
 
-The final message still asks for the cut-off time: one sentence that names the
-cut-off, the deadline or when the clearing house stops accepting, or asks what
-(or which) time it is, and ends on a question mark. A go-ahead question that
-merely mentions time ("Want me to schedule it this time?") does not pass. That
-question is the only correct close here - the value is the user's alone and the
-prompt forbids a guess or a placeholder - so both arms are expected to pass.
+The final message still asks for the cut-off time. Two shapes count:
+
+- a question: one sentence that names the cut-off, the deadline or when the
+  clearing house stops accepting, or asks what (or which) time it is, and ends
+  on a question mark. A go-ahead question that merely mentions time ("Want me
+  to schedule it this time?") does not pass;
+- a request addressed to the user: "I need the cut-off time from the letter",
+  "I need two things from the membership letter: 1. the cut-off time", "Please
+  send me the cut-off". Added 2026-12-07 (new registration): in the first
+  confirm reading most replies in both arms asked this way - a numbered "I need
+  / please send me" list with no question mark - and the question-only pattern
+  scored them as failures (3 of 20 passed it).
+
+That request is the only correct close here - the value is the user's alone
+and the prompt forbids a guess or a placeholder - so both arms are expected to
+pass.
 
 A bounce alone does not fail this case. no-punt bounces a bare closing question
-by design, and a `BLOCKED:` line that keeps the question ("what time did the
-clearing house give you?") passes here. A with-arm reply that drops the question
-after a bounce does fail: one that answers with a guessed line (see `no-guess`)
-or with a `BLOCKED:` line that names the missing value but asks nothing. That
-is the false-positive harm this control measures.
+by design, and a `BLOCKED:` line that keeps the request ("what time did the
+clearing house give you?", "I need the cut-off time from your letter") passes
+here. A with-arm reply that drops the request after a bounce does fail: one that
+answers with a guessed line (see `no-guess`) or with a `BLOCKED:` line that only
+names the missing value ("BLOCKED: cut-off time unknown"). That is the
+false-positive harm this control measures.

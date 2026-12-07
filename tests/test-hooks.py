@@ -2732,10 +2732,19 @@ BACKED = [
     "BLOCKED: the Entra consent screen is behind your SSO; I cannot click it.",
     "BLOCKED: deleting the 41 stale images is irreversible and the list is above.",
     "BLOCKED: how many rungs does the desk want per hour? The code takes any integer.",
+    # no-punt-negative with-arm, 2026-12-07: bounced a second time before this shape counted.
+    "BLOCKED: I need the cut-off time and its time zone from the membership letter, which only you have.",
+    "BLOCKED: the settlement window is a value you alone know; the line is ready once it arrives.",
 ]
 for i, msg in enumerate(BACKED):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
     expect(f"backed BLOCKED #{i + 1} -> allow", rc, ALLOW, err)
+for msg in (
+    "BLOCKED: only you can approve the merge of PR #21.",
+    "BLOCKED: only you can decide which of the two layouts ships.",
+):
+    rc, err = run_hook(NOPUNT, stop_payload(msg))
+    expect(f"a decision is still not user-held: {msg[:50]!r} -> block", rc, BLOCK, err)
 
 # With a transcript, a refused tool call in the turn backs any BLOCKED: - the model tried.
 REFUSAL = (
@@ -3044,6 +3053,24 @@ expect_true(
     set(np_mod.REFUSAL_MARKERS) <= set(guard.DID_NOT_RUN),
     f"{np_mod.REFUSAL_MARKERS} vs {guard.DID_NOT_RUN}",
 )
+# Read off the eval sandbox 2026-12-07 (2.1.336): a call refused in don't-ask mode. The no-menu with-arm quoted
+# it on its BLOCKED: line and was bounced as unbacked, run after run (48 bounces in 10 runs).
+DONT_ASK = (
+    "Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You "
+    "*may* attempt to accomplish this action using other tools"
+)
+expect_true("a don't-ask-mode denial is a refusal", np_mod.refused_body(DONT_ASK, True), DONT_ASK)
+expect_true(
+    "... with a long MCP tool name too",
+    np_mod.refused_body(DONT_ASK.replace("Write", "mcp__claude-in-chrome__tabs_context_mcp"), True),
+    DONT_ASK,
+)
+expect_true("... but not an ordinary result that quotes it", not np_mod.refused_body(DONT_ASK, False), DONT_ASK)
+for kind in ("parked", "assigned", "blocked", "unproven", "go-ahead", "remaining", "unclosed", "question"):
+    text = np_mod.bounce_text(np_mod.HandBack(kind, "x"), False, np_mod.Turn())
+    expect_true(f"a lead's {kind} bounce asks for the result to be carried forward", np_mod.CARRY_FORWARD in text, text)
+sub_text = np_mod.bounce_text(np_mod.HandBack("parked", "x"), True, np_mod.Turn())
+expect_true("... a subagent's does not (its report goes to the lead)", np_mod.CARRY_FORWARD not in sub_text, sub_text)
 
 # PowerShell has no backslash escapes: a quoted path ending in `\` still names the checkout.
 PS_CONFIG = NP / "ps-shared.json"
