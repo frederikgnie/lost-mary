@@ -516,6 +516,21 @@ check(
     got_row.get("verdict") == "KEPT",
     str(got_row),
 )
+HOOK_PAYLOAD = json.dumps({"hook_event_name": "SessionStart", "cwd": str(WORK)})
+hook_args = [sys.executable, str(PRUNE), "--hook"]  # no --apply: nothing is removed
+summary_run = subprocess.run(
+    [*hook_args, "--json"], input=HOOK_PAYLOAD, capture_output=True, text=True, encoding="utf-8", env=ENV, timeout=300
+)
+hook_summary = json.loads(summary_run.stdout)["summary"]
+quiet = subprocess.run(
+    hook_args, input=HOOK_PAYLOAD, capture_output=True, text=True, encoding="utf-8", env=ENV, timeout=300
+)
+eventful = bool(hook_summary["removed"] or hook_summary["failed"] or hook_summary["skipped"])
+check(
+    "--hook prints only when something was removed, failed or skipped (SessionStart stdout joins the context)",
+    bool(quiet.stdout.strip()) == eventful,
+    f"summary {hook_summary}; stdout {quiet.stdout!r}",
+)
 got_row = cli_hook("not json").get(norm_key(wt_merged), {})
 check("--hook: an unreadable payload -> judged as before", got_row.get("verdict") == "REMOVABLE", str(got_row))
 got_row = cli_hook(chr(0xFEFF) + json.dumps({"cwd": str(wt_merged)})).get(norm_key(wt_merged), {})

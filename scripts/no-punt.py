@@ -294,6 +294,15 @@ USER_POSSESSES = re.compile(
     + NAMED_THING
     + r")?"
     + CLAUSE_ENDS
+    # "I need the cut-off time from your membership letter; ..." / "it exists only in that letter" (confirm
+    # reading of ea7dfea, 2026-12-07: a second bounce on exactly this close)
+    + r"|\bI\s+(?:still\s+|also\s+)?need\b[^.;:\n]{0,80}?\b(?:from|in)\s+your\s+(?:[\w'’-]+\s+){0,3}?"
+    + HELD_THING
+    + r"\b"
+    + CLAUSE_ENDS
+    + r"|\bexists?\s+only\s+in\s+"
+    + NAMED_THING
+    + CLAUSE_ENDS
     # "only you have access" / "only you have access to it" / "... to the broker portal"
     + r"|only\s+you\s+have\s+access(?:\s+to\s+(?:it|them|"
     + DETERMINER

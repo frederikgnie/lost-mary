@@ -2942,6 +2942,10 @@ BACKED = [
     "BLOCKED: the blend plan's phase 2 needs your benchmark list per segment, which only you hold.",
     "BLOCKED: I also need your colleague's GitHub username, which only you know.",
     "BLOCKED: whether you have a remote route to the home desktop, such as a VPN, which only you know.",
+    # Confirm reading of ea7dfea (no-punt-negative with-arm run 4): bounced a second time - a wedge.
+    "BLOCKED: I need the clearing house's daily cut-off time and its timezone from your membership letter; they "
+    "exist only in that letter.",
+    "BLOCKED: the cut-off time exists only in the membership letter.",
 ]
 for i, msg in enumerate(BACKED):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
@@ -2984,6 +2988,8 @@ for msg in (
     "BLOCKED: only you have access to the repo settings to land PR #21.",
     "BLOCKED: whether to squash or rebase depends on the details, which only you know.",
     "BLOCKED: I need your preferred schedule, which only you know.",
+    "BLOCKED: I need your decision on the layout from your design file.",
+    "BLOCKED: I need you to approve the merge in your account.",
 ):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
     expect(f"a decision is still not user-held: {msg[:50]!r} -> block", rc, BLOCK, err)
