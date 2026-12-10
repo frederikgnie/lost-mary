@@ -14,9 +14,10 @@ the plugin ships. Each claim gets one class:
 - **J** judgment, or an operational / security guardrail. Keep.
 
 **Landed 2026-12-10**: the prune rule held (AGENTS.md, "No-prose ablation"),
-so the pruned text is now the live prose. Condition A of the reading is the
-prose at d7ed933; `stage-variant.ps1 -Variant full` now stages the landed
-text.
+and the pruned text landed less four claims the PR #54 review showed were
+misclassed (the rows marked "restored" below): the landed prose lies between
+conditions A and B, never beyond B. Condition A is frozen in `full/` (the
+prose at d7ed933), so the reading can be re-run from any later commit.
 
 The pruned text is `ablation/no-prose/pruned/`; `minimal/` keeps each file's
 frontmatter and replaces its body with one line. Frontmatter (descriptions,
@@ -44,19 +45,20 @@ ablation at all; every such edit below is R only, by construction.
 
 ## Bytes
 
-| File | Full | Pruned | Minimal |
-|---|---:|---:|---:|
-| `global-CLAUDE.md` | 4,326 | 2,720 | 118 |
-| `agents/explore.md` | 1,968 | 1,873 | 479 |
-| `agents/implement.md` | 4,713 | 3,900 | 434 |
-| `agents/review.md` | 2,995 | 2,895 | 487 |
-| `skills/lost-mary/SKILL.md` | 10,498 | 8,920 | 318 |
-| `skills/validate/SKILL.md` | 2,786 | 2,786 | 474 |
-| `skills/pr/SKILL.md` | 3,025 | 2,925 | 382 |
-| `skills/ledger/SKILL.md` | 1,109 | 1,026 | 442 |
-| **total** | **31,420** | **27,045** | **3,134** |
+| File | Full (A) | Pruned (B) | Minimal (C) | Landed |
+|---|---:|---:|---:|---:|
+| `global-CLAUDE.md` | 4,261 | 2,720 | 118 | 3,444 |
+| `agents/explore.md` | 1,929 | 1,873 | 479 | 1,873 |
+| `agents/implement.md` | 4,631 | 3,900 | 434 | 3,900 |
+| `agents/review.md` | 2,935 | 2,895 | 487 | 2,895 |
+| `skills/lost-mary/SKILL.md` | 10,327 | 8,920 | 318 | 8,920 |
+| `skills/validate/SKILL.md` | 2,732 | 2,732 | 474 | 2,732 |
+| `skills/pr/SKILL.md` | 2,972 | 2,925 | 382 | 2,925 |
+| `skills/ledger/SKILL.md` | 1,086 | 1,026 | 442 | 1,026 |
+| **total** | **30,873** | **26,991** | **3,134** | **27,715** |
 
-Minimal is almost all frontmatter. (`wc -c` on LF files, 2026-12-10.)
+Minimal is almost all frontmatter. Sizes are git blob sizes (LF), `git cat-file -s`:
+A at origin/main deb8584, B and C at d7ed933, Landed at the PR head.
 
 ## `global-CLAUDE.md` (loads into every session)
 
@@ -68,20 +70,20 @@ Minimal is almost all frontmatter. (`wc -c` on LF files, 2026-12-10.)
 | Done means: write the line before work | J | keep | `no-punt.py` checks the `DONE:` run, not the writing |
 | Done means: `/lost-mary <task>` runs the procedure | J | keep | the skill is `disable-model-invocation`, so nothing else names it |
 | Decide, do not ask: take the recommended option | J | keep | `no-ask.py` holds menus under `/lost-mary` only |
-| Decide, do not ask: `MISSING: <field>` is yours to fill | R | delete | `check-spawn.py:395` bounce: "Fill the missing field(s) from the repository and spawn again" |
+| Decide, do not ask: `MISSING: <field>` is yours to fill | R partial | deleted in B; **restored** | `check-spawn.py:395` says it when the hook blocks; a subagent's own `MISSING:` reply - the case where the hook failed open - comes with no hook text (review, PR #54) |
 | Close the turn | E partial + P | keep | closing line required under `/lost-mary` only (P: outside it) |
 | Findings are a queue | E partial | keep | a closing leftover list is bounced; stopping half-way is not |
-| Nothing is the user's until tried | E full | delete | `no-punt.py` assigned-step and unbacked-`BLOCKED:` bounces; `ASSIGNED_HEADER` and its message carry the rule word for word |
+| Nothing is the user's until tried | E partial | deleted in B; **restored** | `no-punt.py` bounces only `ASSIGNED_PATTERNS` phrasings, exempts explaining turns and answer-only turns - a phrase list, like "Close the turn" (review, PR #54) |
 | Ask a session before the user | J | keep | - |
 | One task, one branch | J | keep | `max_worktrees` caps worktrees, not branches per task |
-| Test in tiers | J, task-specific | move | already `skills/validate/SKILL.md` step 3 and `skills/lost-mary/SKILL.md` section 4; an always-on file keeps only what every session needs (no-prose step 2.4) |
+| Test in tiers | J, task-specific | moved (B and landed) | already `skills/validate/SKILL.md` step 3 and `skills/lost-mary/SKILL.md` section 4; an always-on file keeps only what every session needs (no-prose step 2.4) |
 | Review before merge (incl. the stamp) | E partial + J | keep | the guard holds an unreviewed merge; the stamp lets another session merge - a cross-session guardrail |
-| Clean up after a merge | E partial, task-specific | move | `prune-worktrees.py` removes merged worktrees at startup; the checkout-to-home steps are `skills/lost-mary/SKILL.md` section 5 |
+| Clean up after a merge | E partial | moved in B; **restored** | `prune-worktrees.py` removes merged worktrees at startup; the checkout-to-home steps were left only in `skills/lost-mary/SKILL.md` section 5, which loads under `/lost-mary` only, while the always-on file forbids `git switch` in a shared checkout (review, PR #54) |
 | Nothing is left on the table | E partial | keep | a silent drop is judgment |
 | Smallest mode: role-by-role list | R | delete | the Agent tool lists each role's description ("Cannot edit files or run commands", "Paste it the `git diff`") |
 | Smallest mode: the model policy wins | R | delete | the policy text, when installed, is printed at session start and says so itself |
 | Smallest mode: do it yourself | J | keep, with "add an agent only to remove a risk you can name" (`lost-mary` section 2) | - |
-| Parallel implementers | J, task-specific | move | `skills/lost-mary/SKILL.md` section 2 table carries it in full |
+| Parallel implementers | J, task-specific | moved in B; **restored** | `skills/lost-mary/SKILL.md` section 2 carries it, but the `worktree.baseRef` trap must reach sessions not under `/lost-mary` (review, PR #54) |
 | Evidence over claims: quote the exact commands | J | keep | - |
 | Evidence over claims: a claimed pass ran in this session | E | delete | `check-evidence.py` "claim without any validation run -> block" |
 | Re-run the decisive check | E partial + J | keep | a subagent's report outside a `DONE:` close is not checked |

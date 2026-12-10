@@ -9,6 +9,9 @@
 # result JSONs in <results-dir>; the call gets what is left minus $1 as
 # --max-cost-usd, and is not launched when its estimate exceeds that. The
 # harness checks its ceiling before each run, so overrun is one run in flight.
+# What the sum cannot see: a call killed before it writes --json, and the judge
+# model's spend (top-level costUsd is the runs' costUsd only; judgeCostUsd was
+# about 0.5% of it on 2026-12-10). Keep the margin for those.
 #
 # Conditions: A full (with + the harness's own without-arm), B pruned and
 # C minimal (with only, --ablation none). Git Bash goes first on PATH: the

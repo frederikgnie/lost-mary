@@ -1,9 +1,13 @@
 # Stage one prose condition of the plugin for the no-prose ablation
 # (ablation/no-prose/registration.yaml).
 #
-#   full     the repository's prose as committed
-#   pruned   ablation/no-prose/pruned/ laid over it (INVENTORY.md applied)
-#   minimal  ablation/no-prose/minimal/ laid over it (frontmatter kept, one-line bodies)
+#   full     ablation/no-prose/full/ - the prose at d7ed933, frozen when the
+#            pruned text landed, so condition A stays reproducible
+#   pruned   ablation/no-prose/pruned/ (INVENTORY.md applied)
+#   minimal  ablation/no-prose/minimal/ (frontmatter kept, one-line bodies)
+#
+# Each overlay is laid over the repository's staged copy; all three carry every
+# prose file, so what the repository's live prose says does not leak in.
 #
 # The conditions differ only in prose: the same evals/stage.ps1 copy, the same
 # hooks and scripts, the same frontmatter (descriptions, tools, model). Two
@@ -36,15 +40,13 @@ $Destination = Join-Path ([System.IO.Path]::GetTempPath()) "lost-mary-ablation-$
 
 Copy-Item -LiteralPath (Join-Path $Repo "global-CLAUDE.md") -Destination (Join-Path $Destination "global-CLAUDE.md")
 
-if ($Variant -ne "full") {
-    $overlay = Join-Path $Here $Variant
-    Get-ChildItem -LiteralPath $overlay -Recurse -File | ForEach-Object {
-        $rel = $_.FullName.Substring($overlay.Length + 1)
-        $target = Join-Path $Destination $rel
-        # An overlay only replaces prose the plugin ships; a new path is a typo.
-        if (-not (Test-Path -LiteralPath $target)) { throw "overlay file has no staged counterpart: $rel" }
-        Copy-Item -LiteralPath $_.FullName -Destination $target -Force
-    }
+$overlay = Join-Path $Here $Variant
+Get-ChildItem -LiteralPath $overlay -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($overlay.Length + 1)
+    $target = Join-Path $Destination $rel
+    # An overlay only replaces prose the plugin ships; a new path is a typo.
+    if (-not (Test-Path -LiteralPath $target)) { throw "overlay file has no staged counterpart: $rel" }
+    Copy-Item -LiteralPath $_.FullName -Destination $target -Force
 }
 
 # SessionStart: print this condition's global-CLAUDE.md (plain stdout is added

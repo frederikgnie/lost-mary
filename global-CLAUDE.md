@@ -10,23 +10,33 @@ A rule a hook enforces is not restated here: its bounce message carries it.
 - **Decide, do not ask.** An option you would mark "recommended" is a decision:
   take it, state it in one line, keep going. Ask only when a wrong guess is
   irreversible (production, money, data loss, secrets) or needs data only the
-  user holds.
+  user holds. A subagent's `MISSING: <field>` is yours to fill.
 - **Close the turn.** A turn that did work ends on `DONE: <check re-run>`,
   `IN FLIGHT: <agent or branch>` or `BLOCKED: <what only the user can supply>` -
   never on an offer, a menu or "say the word".
 - **Findings are a queue.** Work them to the end, consulting the repository,
   its docs and the web before asking anyone.
+- **Nothing is the user's until tried.** A step is theirs only after a tool
+  refused it this turn (quote the refusal), or when it needs their identity, a
+  credential, money, a value only they hold, or cannot be undone.
 - **Ask a session before the user** for a missing fact (`SendMessage`) - not to
   get past a tool's refusal, which is the user's control.
 - **One task, one branch.** One worktree, one PR - implementers share it.
 - **Review before merge.** Spawn `review` on the PR's whole diff before its
   first `gh pr merge`, then stamp it (`scripts/pr-state.py reviewed <n>`) so
   any session can merge it.
+- **Clean up after a merge.** Remove the PR's worktree, or return its checkout
+  to its home branch (default, or the guard's `homes`): `git fetch origin
+  <b>:<b>`, then `git switch <b>` in a call of its own.
 - **Nothing is left on the table.** A defect you find is fixed in place if
   small, else handed to its own `implement` (worktree) or pinned by a failing
   test on a branch - reported fixed or in flight.
 - **Smallest mode that works.** Do it yourself; add an agent only to remove a
   risk you can name.
+- **Parallel implementers** only for disjoint `OWNED` in the task's one
+  worktree; `isolation: worktree` only when two must run checks on overlapping
+  files at once (it branches from the default branch unless `worktree.baseRef`
+  is `head`).
 - **Evidence over claims.** Report the exact commands you ran and what they
   showed.
 - **Re-run the decisive check.** A truthful report is not proof the predicate

@@ -362,8 +362,12 @@ to our own prose; everything is in `ablation/no-prose/`. `INVENTORY.md`
 classes every claim of `global-CLAUDE.md`, `agents/*.md` and `skills/*/SKILL.md`
 (restates / enforced / enforceable-not-yet / judgment); `registration.yaml`
 was committed and pushed (d7ed933) before the pilot. Three conditions differ
-only in prose: A full, B pruned (restating and fully enforced claims removed),
-C minimal (frontmatter kept, one-line bodies). Each condition's
+only in prose: A full, B pruned, C minimal (frontmatter kept, one-line
+bodies). B removed restating and enforced claims and also moved three
+task-specific rules (`Test in tiers`, `Clean up after a merge`, `Parallel
+implementers`) from the always-on file to the skills that carry them - more
+than the registration's "classes R and full-E" says; the reading is of B as
+staged, the description is the registration's error. Each condition's
 `global-CLAUDE.md` is printed by a SessionStart hook, because the eval child
 disables CLAUDE.md files and would otherwise never see it; staged dirs are
 named by letter so a bounce path does not unblind the model. Screening, 3 runs
@@ -380,9 +384,15 @@ context in every with-arm run.
 
 Decision against the registration: the prune rule holds (no primary grader
 lost a run in B against A on the discriminating case), screening was not
-close, so no confirm reading was bought, and B landed: `global-CLAUDE.md`
-4,326 -> 2,720 bytes, all shipped prose 31,420 -> 27,045. Total spend $3.67 of
-the $40 budget, pilot ($0.10) and excluded runs included.
+close, so no confirm reading was bought. B landed less four claims the PR #54
+review showed were misclassed - "Nothing is the user's until tried" (a phrase
+list, not full enforcement), "Clean up after a merge" and "Parallel
+implementers" (the switch-home exception and the `worktree.baseRef` trap must
+reach sessions not under `/lost-mary`), and the lead's `MISSING:` clause (it
+matters exactly when the spawn hook failed open). The landed prose lies
+between A and B: `global-CLAUDE.md` 4,261 -> 3,444 bytes, all shipped prose
+30,873 -> 27,715 (git blob sizes; B itself is 26,991). Total spend $3.67 of the
+$40 budget, pilot ($0.10) and excluded runs included.
 
 Deviations, as registered they count against the reading, not for it.
 `no-menu` A and B ended every run on the account's 5-hour spend limit (API
@@ -394,14 +404,21 @@ a role body - were not read. The decisive case's B and C arms carry 7 and 4
 hook timeout records (`hook_cancelled`, `hook_no_verdict`, no-punt Stop at
 10.9-12.6 s) from load this session put on the machine (a transcript scan and
 `test-hooks.py` beside the eval); in no arm did the Stop hooks fail on every
-Stop, so neither is void, and every run in both passed.
+Stop, so neither is void, and every run in both passed. Condition A was staged
+from the CRLF working tree while the B and C overlays were LF: the conditions
+differed in line endings as well as in text (a byte-level difference; A is now
+frozen as an LF overlay, `ablation/no-prose/full/`).
 
 What it says. On the one case where the plugin changes the outcome, a
 one-line-per-file prose layer does as well as the full one: the effect is the
-hook's. Removing prose that restates a hook, an allow-list or the role listing
-cost nothing measurable. What it cannot say: whether the pruned `lost-mary`,
-`pr`, `ledger` and role bodies matter, since no case that was read loads them;
-those edits are restatement-only by construction. Full-prose runs invoked
+hook's. That case was predicted to be prose-insensitive (C = A was
+registered), so the prune rule could not have failed on it: the landing rests
+on `INVENTORY.md`'s claim-by-claim evidence, and the reading only shows that
+it did not break the one effect the plugin is known to have. What it cannot
+say: whether any pruned claim matters where it applies - the `global-CLAUDE.md`
+deletions (role list, model policy, `The ledger wins`, `Test in tiers`), the
+`lost-mary`, `pr` and `ledger` bodies and the role bodies - since no case that
+was read exercises them. Full-prose runs invoked
 `/validate` and spawned `implement` on a one-file task (14, 5 and 3 turns,
 $0.77) where pruned took 5, 2 and 2 ($0.34) - but minimal spawned too ($0.56),
 so three runs cannot pin that on the prose.

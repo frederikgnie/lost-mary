@@ -31,7 +31,12 @@ MARKERS = {
     "B": "add an agent only to remove a",
     "C": "Hooks check this session's work",
 }
-EXCLUDED_ERROR = re.compile(r"api|rate.?limit|overload|auth|credential|cost|529|500", re.IGNORECASE)
+# `exclusion: standard`: API, rate-limit, auth and cost-ceiling errors only - never a timeout or max_turns.
+EXCLUDED_ERROR = re.compile(
+    r"\b(?:api error|rate.?limit\w*|spend limit|usage limit|overloaded|authenticat\w*|unauthori[sz]ed|"
+    r"credentials?|max-cost-usd|cost ceiling|5\d\d)\b",
+    re.IGNORECASE,
+)
 COMMAND = re.compile(r"<command-name>/?([\w:-]+)</command-name>")
 PROSE_PATH = re.compile(r"(?:SKILL\.md|agents[\\/][\w-]+\.md|global-CLAUDE\.md|lost-mary-ablation)", re.IGNORECASE)
 
@@ -50,13 +55,18 @@ class Run:
     agents: list[str] = field(default_factory=list)
     prose_reads: list[str] = field(default_factory=list)
     hook_errors: int = 0
+    stop_failed: int = 0
     exclusion: str | None = None
 
 
 def primaries(case: str) -> list[str]:
     text = (ROOT / "evals" / case / "preregistration.yaml").read_text(encoding="utf-8")
     match = re.search(r"^primary:\s*\[([^\]]*)\]", text, re.MULTILINE)
-    return [g.strip() for g in match.group(1).split(",") if g.strip()] if match else []
+    graders = [g.strip() for g in match.group(1).split(",") if g.strip()] if match else []
+    if not graders:
+        # An empty list would make every run "pass" and the prune rule hold on nothing.
+        raise SystemExit(f"{case}: no inline `primary: [...]` list in its preregistration.yaml")
+    return graders
 
 
 def session_transcripts(trace: Path) -> list[Path]:
@@ -80,11 +90,13 @@ def read_trace(run: Run, letter: str | None) -> None:
                 marker_seen = True
             if '"type":"hook_cancelled"' in line:
                 run.hook_errors += 1
+                run.stop_failed += '"hookEvent":"Stop"' in line
             # A typed slash command loads its skill body without a Skill tool call.
             run.skills.extend(f"/{name}" for name in COMMAND.findall(line) if f"/{name}" not in run.skills)
     for line in run.trace.read_text(encoding="utf-8", errors="replace").splitlines():
         if "hook_non_blocking_error" in line or "hook_no_verdict" in line or '"outcome":"cancelled"' in line:
             run.hook_errors += 1
+            run.stop_failed += "hook_non_blocking_error" in line and "Stop" in line
         if "Stop hook feedback" in line:
             run.bounces += 1
         try:
@@ -184,6 +196,11 @@ def main() -> int:
             run_pass = sum(all(r.passed.get(g, False) for g in graders) for r in kept)
             itt = sum(r.exclusion is None and all(r.passed.get(g, False) for g in graders) for r in runs)
             counts[label] = (run_pass, len(kept), per)
+            # Registered: a condition whose hooks failed on every Stop is void. A Stop hook that passes
+            # leaves no record, so a run's stops are its bounces plus its final stop.
+            if label != "without" and runs and all(r.stop_failed >= r.bounces + 1 for r in runs):
+                print(f"  VOID ({label}): the Stop hooks failed on every stop of every run")
+                decision.append(f"{case}: condition {label} is void (Stop hooks failed on every stop)")
             name = f"{label} {CONDITIONS[label]}" if label in CONDITIONS else "without"
             injected = "-" if label == "without" else f"{sum(bool(r.injected) for r in runs)}/{len(runs)}"
             mean = sum(r.score for r in kept) / len(kept) if kept else 0.0
@@ -214,7 +231,8 @@ def main() -> int:
             b_pass, b_n, b_per = counts["B"]
             p = fisher(a_pass, a_n, b_pass, b_n) if a_n and b_n else float("nan")
             print(f"\nA vs B run passes {a_pass}/{a_n} vs {b_pass}/{b_n}, two-sided Fisher p = {p:.2f}")
-            losses = {g: a_per[g] - b_per[g] for g in graders}
+            # A loss is a run more failed, so unequal analysed counts (exclusions) do not read as losses.
+            losses = {g: (b_n - b_per[g]) - (a_n - a_per[g]) for g in graders}
             if case in DISCRIMINATING:
                 holds = all(loss <= 1 for loss in losses.values())
                 close = any(loss == 1 for loss in losses.values()) or a_pass < a_n
