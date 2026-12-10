@@ -79,24 +79,19 @@ def session_transcripts(trace: Path) -> list[Path]:
     return sorted(projects.glob("*/*.jsonl")) if projects.is_dir() else []
 
 
-def failed_stop(run: Run, line: str) -> None:
+def failed_stop(run: Run, record: dict[str, object], anchor: str) -> None:
     """Record the stop a failed Stop hook belongs to, once per stop however many of its hooks failed.
 
     Read from the session transcript only (the trace would count the same failure twice): a cancelled or
-    non-blocking-error hook attachment whose `hookEvent` is exactly "Stop" (not SubagentStop), keyed by
-    the message it is attached to.
+    non-blocking-error hook attachment whose `hookEvent` is exactly "Stop" (not SubagentStop). It is keyed
+    by `anchor`, the last non-attachment record before it, which every hook of one stop shares whether the
+    attachments chain their `parentUuid`s or not.
     """
-    if '"hookEvent":"Stop"' not in line:
-        return
-    try:
-        record = json.loads(line)
-    except ValueError:
-        return
     attachment = record.get("attachment")
     if not isinstance(attachment, dict) or attachment.get("hookEvent") != "Stop":
         return
     if attachment.get("type") in ("hook_cancelled", "hook_non_blocking_error"):
-        run.stop_failed.add(str(record.get("parentUuid") or record.get("uuid") or len(run.stop_failed)))
+        run.stop_failed.add(anchor)
 
 
 def read_trace(run: Run, letter: str | None) -> None:
@@ -105,12 +100,21 @@ def read_trace(run: Run, letter: str | None) -> None:
         return
     marker_seen = False
     for session in session_transcripts(run.trace):
-        for line in session.read_text(encoding="utf-8", errors="replace").splitlines():
+        anchor = f"{session.name}:start"
+        for n, line in enumerate(session.read_text(encoding="utf-8", errors="replace").splitlines()):
             if letter and MARKERS[letter] in line:
                 marker_seen = True
             if '"type":"hook_cancelled"' in line:
                 run.hook_errors += 1
-            failed_stop(run, line)
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            if isinstance(record, dict):
+                if "attachment" in record:
+                    failed_stop(run, record, anchor)
+                else:
+                    anchor = str(record.get("uuid") or f"{session.name}:{n}")
             # A typed slash command loads its skill body without a Skill tool call.
             run.skills.extend(f"/{name}" for name in COMMAND.findall(line) if f"/{name}" not in run.skills)
     for line in run.trace.read_text(encoding="utf-8", errors="replace").splitlines():
