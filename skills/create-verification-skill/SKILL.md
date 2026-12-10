@@ -1,6 +1,7 @@
 ---
 name: create-verification-skill
 description: Generate a project-local verification skill and feature map from a project's real entry points - console scripts, services, dashboards - so a change can be proved on the production user path, not only by lint and tests. Use once per project, or when it has no `.claude/skills/verify-*` yet.
+disable-model-invocation: true
 argument-hint: [project root - default the cwd] [short name - default the root's folder name]
 ---
 
@@ -34,10 +35,10 @@ copy `python .claude/skills/verify-<name>/verify.py` does the same with no agent
    `find`, click, type, `read_network_requests` for the callback payloads). Replace each `TODO` with the exact
    command or interaction and what you saw. A path you cannot reach goes on the `unreachable:` line with the
    reason and the closest path you did drive. Never write a command you did not run.
-5. **Prove the skill**: `verify.py doctor` exits 0 (no `TODO` left, map matches the code, install not stale)
-   and `verify.py smoke` launches every entry point. Stop every server you started.
+5. **Prove the skill**: `verify.py doctor` exits 0 (no `TODO` left, map matches the code, install not stale).
+   Stop every server you started.
 6. **Land it** in the project under its own rules (branch, commit, PR). Report per entry point the paths
-   driven, the unreachable ones and why, and the doctor and smoke output.
+   driven, the unreachable ones and why, and the doctor output.
 
 ## Grading a change with it
 

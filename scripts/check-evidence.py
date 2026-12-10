@@ -12,7 +12,7 @@ stop, this hook reads its own JSONL transcript and blocks the stop when:
   B. the message claims validation but no validation command was run;
   C. files were edited, nothing was run, and the message does not say so.
 
-and the verdict (agents/implement.md). Rules D, E, L and G judge the report of ANY
+and the verdict (agents/implement.md). Rules D and E judge the report of ANY
 subagent this hook runs on (the example wiring: `implement|general-purpose`)
 that writes a `VERDICT:` line, whatever its role; rule F is `implement`-only:
 
@@ -32,19 +32,17 @@ that writes a `VERDICT:` line, whatever its role; rule F is `implement`-only:
      contract (`DONE MEANS:` and `VALIDATION:` in the transcript's first user
      record - check-spawn requires both on every implement spawn). A
      `MISSING: <field>` return is exempt.
-  L. `VERDICT: live-verified` whose `BY:` names no command that drives the
-     product - only test runners, static checks, reads of files or the diff,
-     `python -c`, or the verification skill's `doctor`;
-  G. a pass level while the last run of the predicate's own command (the
-     brief's or the report's `DONE MEANS`) failed: that is `blocked` or
-     `failed`, never a thinner pass.
 
 The verdict is graded (after Lauren Tan's verifier grading): `live-verified`,
-`unit-test-verified`, `static-only` claim a pass and are held to D, E (not
-for static-only), L (live-verified only) and G; `blocked` and `failed` always
-pass - they overstate nothing. Legacy values are read at their most
-conservative level: VERIFIED as unit-test-verified, NOT VERIFIED as failed,
-INCONCLUSIVE as blocked.
+`unit-test-verified`, `static-only` claim a pass and are held to D, and the
+first two to E; `blocked` and `failed` always pass - they overstate nothing.
+Legacy values are read at their most conservative level: VERIFIED as
+unit-test-verified, NOT VERIFIED as failed, INCONCLUSIVE as blocked. Two more
+rules were built and replayed over 146 real VERDICT reports (2026-12-10,
+`scripts/replay-verdicts.py`) and left out: "live-verified needs a BY command
+that drives the product" can only be judged on reports that do not exist yet,
+and "no pass while the predicate's own command last failed" added one bounce,
+a false one (a dry run whose printed plan reads as a failure).
 
 A subagent that edited nothing has nothing to prove under A-C; read-only briefs may quote
 the state of the tests they found. One strike: Claude Code re-invokes the hook
@@ -257,23 +255,14 @@ LEVEL_ALIASES = {
     "verifier failed": "failed",
 }
 _SEP = r"[ _-]+"
+# The legacy values stay upper case only, exactly as before, so prose like "**Verdict:** verified by reading the
+# docs" is not read as a claim; the hyphenated levels are distinctive enough to read in any case.
 VERDICT_LINE = re.compile(
-    r"(?m)^[ \t>*_`-]*(?i:verdict)[*_`]*\s*:[*_`\s]*(?i:("
-    rf"NOT{_SEP}VERIFIED|LIVE{_SEP}(?:UI{_SEP})?VERIFIED|UNIT{_SEP}TEST{_SEP}VERIFIED|STATIC{_SEP}ONLY"
-    rf"|TYPE{_SEP}CHECK{_SEP}ONLY|(?:VERIFIER{_SEP})?BLOCKED|(?:VERIFIER{_SEP})?FAILED|VERIFIED|INCONCLUSIVE"
-    r"))(?![\w-])"
+    r"(?m)^[ \t>*_`-]*(?i:verdict)[*_`]*\s*:[*_`\s]*("
+    rf"NOT{_SEP}VERIFIED|VERIFIED|INCONCLUSIVE|(?i:LIVE{_SEP}(?:UI{_SEP})?VERIFIED|UNIT{_SEP}TEST{_SEP}VERIFIED"
+    rf"|STATIC{_SEP}ONLY|TYPE{_SEP}CHECK{_SEP}ONLY|(?:VERIFIER{_SEP})?BLOCKED|(?:VERIFIER{_SEP})?FAILED)"
+    r")\b"
 )
-# A BY: command that only reads or prints - the diff, a file, a directory - drives nothing: "reading the diff is
-# not verification". Matched on the program (`core_tokens(...)[0]`) of each part.
-INSPECTION_PROGRAMS = frozenset(
-    {
-        "git", "cat", "type", "ls", "dir", "echo", "printf", "grep", "rg", "find", "head", "tail", "sed", "awk",
-        "wc", "diff", "pwd", "which", "where", "true", "sleep", "test", "stat", "file", "less", "more", "sort",
-        "uniq", "tree", "get-content", "select-string", "get-childitem", "test-path", "write-output", "write-host",
-    }
-)  # fmt: skip
-PYTHON_C = re.compile(r"""^["']?\S*?python[\d.]*w?(?:\.exe)?["']?\s+-c\b""", re.IGNORECASE)
-DOCTOR = frozenset({"doctor"})  # `verify.py doctor` checks staleness; it drives no entry point
 BY_LINE = re.compile(r"(?m)^[ \t>*_`-]*BY[*_`]*\s*:[ \t]*(.+)$")
 DONE_MEANS_LINE = re.compile(r"(?m)^[ \t>*_`-]*DONE MEANS[*_`]*\s*:(.*)$")
 BACKTICK_SPAN = re.compile(r"`([^`\n]+)`")
@@ -940,19 +929,6 @@ def verdict_level(raw: str) -> str:
     return LEVEL_ALIASES.get(" ".join(raw.lower().replace("_", " ").replace("-", " ").split()), "blocked")
 
 
-def drives_product(command: str) -> bool:
-    """Whether a named command runs the product itself: not a test runner, not a lint/type/format check, not a
-    read of files or the diff, not `python -c` (importing the function is not the user's path), not a doctor."""
-    for part in command_parts(command):
-        core = core_tokens(part)
-        if not core or classify(part) or is_static(part) or PYTHON_C.match(part.strip()):
-            continue
-        if core[0] in INSPECTION_PROGRAMS or DOCTOR & set(core):
-            continue
-        return True
-    return False
-
-
 GRADES = (
     "  live-verified      - the entry point itself (CLI, endpoint, dashboard) was driven in this session\n"
     "  unit-test-verified - tests that exercise the behaviour passed\n"
@@ -963,10 +939,10 @@ GRADES = (
 
 
 def decide_verdict(message: str, evidence: Evidence, role: str, briefed: bool, brief: str = "") -> str | None:
-    """Block reason for a verdict that overstates what ran (rules D-G), or None.
+    """Block reason for a verdict that overstates what ran (rules D-F), or None.
 
-    D, E and G judge any report that carries a VERDICT line; F (no VERDICT at all) only an `implement` whose
-    brief carried the contract. `brief` is that brief's text: its DONE MEANS counts for E and G like the report's.
+    D and E judge any report that carries a VERDICT line; F (no VERDICT at all) only an `implement` whose
+    brief carried the contract. `brief` is that brief's text: its DONE MEANS counts for E like the report's.
     """
     found = list(VERDICT_LINE.finditer(message))
     if not found:
@@ -984,24 +960,16 @@ def decide_verdict(message: str, evidence: Evidence, role: str, briefed: bool, b
     if level not in PASS_LEVELS:
         return None
     named = f"VERDICT: {raw.strip()}" + (f" (read as {level})" if raw.strip().lower() != level else "")
-    lower = "change the verdict to the level your runs support"
+    lower = "lower the verdict to the level your runs support (static-only, blocked or failed)"
     by = list(BY_LINE.finditer(message))
     commands = named_commands(by[-1].group(1)) if by else []
     if not commands:
-        return f"{named} names no run. Add `BY: <the exact command whose run backs it>`, or {lower}:\n{GRADES}"
+        return f"{named} names no run. Add `BY: <the exact command whose run backs it>`, or {lower}."
     if level != "static-only" and static_only(commands) and not (static_predicate(message) or static_predicate(brief)):
         return (
             f"{named} rests only on static checks ({'; '.join(commands)}). Lint, type and format checks cannot "
             "verify behaviour: run the check that exercises it (the tests, the predicate's own command, the entry "
-            f"point itself) and name that in BY:, or {lower} - static-only.\n{GRADES}"
-        )
-    if level == "live-verified" and not any(drives_product(command) for command in commands):
-        return (
-            f"{named} is backed BY {'; '.join(f'`{c}`' for c in commands)}, which drives no entry point: a test "
-            "runner backs unit-test-verified, a lint or type check static-only, and reading files or the diff "
-            "verifies nothing. Drive the product the way a user does - the CLI, a request to the running service, "
-            f"the dashboard (the project's verify-<name> skill says how) - and name that run in BY:, or {lower}.\n"
-            f"{GRADES}"
+            f"point itself) and name that in BY:, or {lower}."
         )
     for part in (part for command in commands for part in command_parts(command)):
         matching = [call for call in evidence.calls if runs_command(call.command, part)]
@@ -1012,28 +980,7 @@ def decide_verdict(message: str, evidence: Evidence, role: str, briefed: bool, b
             if matching
             else "no run of it is in your transcript."
         )
-        return (
-            f"{named} is backed BY `{part}`, but {why}\n"
-            f"Run it now and report what it showed, or {lower} (blocked if the environment stopped it).\n{GRADES}"
-        )
-    return thinner_pass(named, evidence, message, brief)
-
-
-def thinner_pass(named: str, evidence: Evidence, message: str, brief: str) -> str | None:
-    """Rule G: a pass level while the predicate's own command last FAILED disguises that failure as a thinner pass."""
-    for text in (brief, message):
-        done_means = DONE_MEANS_LINE.search(text)
-        for command in named_commands(done_means.group(1)) if done_means else []:
-            for part in command_parts(command):
-                matching = [call for call in evidence.calls if runs_command(call.command, part)]
-                if matching and not matching[-1].ok:
-                    return (
-                        f"{named}, but the predicate's own command failed on its last run:\n"
-                        f"  $ {matching[-1].command}\n  {matching[-1].snippet[:200]}\n"
-                        "A pass at a weaker level does not cover it. Report `VERDICT: blocked` if the environment "
-                        "stopped it (missing dependency, no service, port taken, credentials) or `VERDICT: failed` "
-                        "if the behaviour is wrong - or fix it and run it again."
-                    )
+        return f"{named} is backed BY `{part}`, but {why}\nRun it now and report what it showed, or {lower}."
     return None
 
 

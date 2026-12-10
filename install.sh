@@ -423,9 +423,9 @@ fi
 ensure_import
 
 if [[ "$DRY_RUN" -eq 0 ]]; then
-  chmod +x "$DEST_LIB/scripts/pycheck.py" "$DEST_LIB/scripts/check-evidence.py" "$DEST_LIB/scripts/no-ask.py" "$DEST_LIB/scripts/no-punt.py" "$DEST_LIB/scripts/friction.py" "$DEST_LIB/scripts/ledger.py" "$DEST_LIB/scripts/trail.py" "$DEST_LIB/scripts/check-spawn.py" "$DEST_LIB/scripts/permit.py" "$DEST_LIB/scripts/witness.py" "$DEST_LIB/scripts/guard-shared-checkouts.py" "$DEST_LIB/scripts/prune-worktrees.py" "$DEST_LIB/scripts/inflight.py" "$DEST_LIB/scripts/pr-state.py" "$DEST_LIB/scripts/test-scope.py" 2>/dev/null || true
+  chmod +x "$DEST_LIB/scripts/pycheck.py" "$DEST_LIB/scripts/check-evidence.py" "$DEST_LIB/scripts/no-ask.py" "$DEST_LIB/scripts/no-punt.py" "$DEST_LIB/scripts/friction.py" "$DEST_LIB/scripts/ledger.py" "$DEST_LIB/scripts/trail.py" "$DEST_LIB/scripts/check-spawn.py" "$DEST_LIB/scripts/permit.py" "$DEST_LIB/scripts/witness.py" "$DEST_LIB/scripts/guard-shared-checkouts.py" "$DEST_LIB/scripts/prune-worktrees.py" "$DEST_LIB/scripts/inflight.py" "$DEST_LIB/scripts/pr-state.py" "$DEST_LIB/scripts/test-scope.py" "$DEST_LIB/scripts/verification-skill.py" 2>/dev/null || true
 else
-  log "[dry-run] chmod +x $DEST_LIB/scripts/pycheck.py $DEST_LIB/scripts/check-evidence.py $DEST_LIB/scripts/no-ask.py $DEST_LIB/scripts/no-punt.py $DEST_LIB/scripts/friction.py $DEST_LIB/scripts/ledger.py $DEST_LIB/scripts/trail.py $DEST_LIB/scripts/check-spawn.py $DEST_LIB/scripts/permit.py $DEST_LIB/scripts/witness.py $DEST_LIB/scripts/guard-shared-checkouts.py $DEST_LIB/scripts/prune-worktrees.py $DEST_LIB/scripts/inflight.py $DEST_LIB/scripts/pr-state.py $DEST_LIB/scripts/test-scope.py"
+  log "[dry-run] chmod +x $DEST_LIB/scripts/pycheck.py $DEST_LIB/scripts/check-evidence.py $DEST_LIB/scripts/no-ask.py $DEST_LIB/scripts/no-punt.py $DEST_LIB/scripts/friction.py $DEST_LIB/scripts/ledger.py $DEST_LIB/scripts/trail.py $DEST_LIB/scripts/check-spawn.py $DEST_LIB/scripts/permit.py $DEST_LIB/scripts/witness.py $DEST_LIB/scripts/guard-shared-checkouts.py $DEST_LIB/scripts/prune-worktrees.py $DEST_LIB/scripts/inflight.py $DEST_LIB/scripts/pr-state.py $DEST_LIB/scripts/test-scope.py $DEST_LIB/scripts/verification-skill.py"
 fi
 
 echo
@@ -435,7 +435,7 @@ if [[ "$INCOMPLETE_COUNT" -gt 0 ]]; then
   exit 3
 fi
 echo "Agents installed in:          $DEST_AGENTS  (explore, implement, review)"
-echo "Skills installed in:          $DEST_SKILLS  (/lost-mary, /validate, /pr, /ledger)"
+echo "Skills installed in:          $DEST_SKILLS  (/lost-mary, /validate, /pr, /ledger, /create-verification-skill, /maintain-verification-skill)"
 echo "Hook scripts + rules in:      $DEST_LIB"
 echo "Operating rules imported by:  $CLAUDE_MD"
 echo

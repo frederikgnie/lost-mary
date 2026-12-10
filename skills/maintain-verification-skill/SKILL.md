@@ -1,6 +1,7 @@
 ---
 name: maintain-verification-skill
 description: Repair drift between a project's verify-<name> skill and its code - new, removed or changed entry points, stale launch commands, unfilled paths - by re-scanning, re-driving what moved and re-proving the skill. Use when `verify.py doctor` reports NEW, GONE, DRIFT, ORPHAN or INCOMPLETE, after a change to an entry point, or on a schedule.
+disable-model-invocation: true
 argument-hint: [project root - default the cwd]
 ---
 
@@ -25,9 +26,9 @@ directory: run `/create-verification-skill` instead.
    `DRIFT` entry the sub-features whose surface changed plus its success path. Update `Sub-features`,
    `Paths to cover` and `Gotchas` from what you saw; a launch command that no longer works is fixed in the
    file, never papered over.
-4. **Prove it**: `verify.py doctor` exits 0 and `verify.py smoke` launches every entry point.
+4. **Prove it**: `verify.py doctor` exits 0. Stop every server you started.
 5. **Land it** in the same PR as the code change that caused the drift when there is one, else as its own
-   commit under the project's rules. Report the classes found, what was re-driven, and doctor and smoke output.
+   commit under the project's rules. Report the classes found, what was re-driven, and the doctor output.
 
 A scanner gap (an entry point `refresh` cannot see) is reported as `FOUND:` against
 `scripts/verification-skill.py` in the agent library, not patched into the map by hand.

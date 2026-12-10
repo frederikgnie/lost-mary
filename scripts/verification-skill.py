@@ -18,20 +18,21 @@ Subcommands (ROOT defaults to the project this file sits in when copied into one
                                     Panel, Gradio) with their callbacks and component ids, and package.json
                                     scripts. Side-effect hints (to_parquet, to_sql, open(..., "w"), ...) are
                                     read from each entry file and the project modules it imports.
-  scaffold [ROOT] --name N [--force]  write `.claude/skills/verify-N/`: SKILL.md, references/features/README.md,
+  scaffold [ROOT] --name N [--force] [--dest DIR]
+                                    write `.claude/skills/verify-N/` (or DIR): SKILL.md, the feature index,
                                     one feature file per entry point, manifest.json and a copy of this file as
                                     verify.py, so the project needs nothing from the agent library to run it.
   doctor   [ROOT] [--skill DIR]     run before driving anything: the map against a fresh scan (NEW, GONE and
                                     DRIFT entry points, ORPHAN feature files), feature files still holding
                                     TODO, a module installed as a stale non-editable copy, and ports already
                                     taken by a server that may predate the last edit.
-  smoke    [ROOT] [--skill DIR] [--timeout S]  launch every entry point once: a CLI with --help, a server
-                                    or dashboard until its port answers an HTTP GET, then stop it.
   refresh  [ROOT] [--skill DIR]     after a DRIFT / NEW / GONE: rewrite the manifest and each feature file's
                                     detected block, add stubs for new entry points; hand-written text is kept
                                     and a GONE feature file is named, not deleted.
 
-Exit codes: 0 ok; 1 doctor or smoke found a problem (each on a `FAIL` line, with what to do next); 2 usage
+Nothing here launches the project: what runs it is the agent, path by path, under the project's own rules.
+
+Exit codes: 0 ok; 1 doctor or refresh found a problem (each on a `FAIL` line, with what to do next); 2 usage
 or unreadable input. Stdlib only, Python 3.11+, so the copy runs on the project's own interpreter.
 """
 
@@ -47,10 +48,8 @@ import shutil
 import socket
 import subprocess
 import sys
-import time
+import tempfile
 import tomllib
-import urllib.error
-import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -80,7 +79,10 @@ DETECTED_BEGIN = "<!-- detected: begin (verify.py refresh rewrites this block) -
 DETECTED_END = "<!-- detected: end -->"
 INDEX_BEGIN = "<!-- entries: begin (verify.py refresh rewrites this block) -->"
 INDEX_END = "<!-- entries: end -->"
+TABLE_BEGIN = "<!-- launch table: begin (verify.py refresh rewrites this block) -->"
+TABLE_END = "<!-- launch table: end -->"
 TODO = re.compile(r"\bTODO\b")
+SHOW_COMPONENTS = 40  # a large Dash app has hundreds of ids; the manifest keeps them all for drift
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 DEFAULT_PORTS = {"fastapi": 8000, "starlette": 8000, "flask": 5000, "dash": 8050, "streamlit": 8501, "panel": 5006}
 DEFAULT_PORTS["gradio"] = 7860
@@ -145,6 +147,8 @@ class FileFacts:
     has_main: bool = False
     servable: bool = False
     ports: list[int] = field(default_factory=list)
+    constants: dict[str, int] = field(default_factory=dict)  # module-level `NAME = <int>`, for ports
+    port_default: int | None = None  # `add_argument("--port", default=...)`
     writes: list[str] = field(default_factory=list)
 
 
@@ -208,6 +212,9 @@ def read_facts(path: Path, root: Path) -> FileFacts | None:
     except (SyntaxError, UnicodeDecodeError, OSError):
         return None
     facts.has_main = any(_is_main_guard(node) for node in tree.body)
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and type(node.value.value) is int:
+            facts.constants.update({t.id: node.value.value for t in node.targets if isinstance(t, ast.Name)})
     if rel.name == "__main__.py":
         facts.has_main = True
     for node in ast.walk(tree):
@@ -228,11 +235,21 @@ def read_facts(path: Path, root: Path) -> FileFacts | None:
             _read_decorators(node, facts)
         if isinstance(node, ast.Call):
             _read_call(node, facts)
-    if any(name == "streamlit" or name.startswith("streamlit.") for name in facts.imports):
+    if not _imports(facts, "gradio"):
+        facts.apps = {var: fw for var, fw in facts.apps.items() if fw != "gradio"}
+    if not _imports(facts, "dash"):
+        facts.callbacks.clear()  # Typer's @app.callback() is no Dash callback
+    if _imports(facts, "streamlit"):
         facts.apps.setdefault("st", "streamlit")
+    if not facts.ports and facts.port_default is not None:
+        facts.ports.append(facts.port_default)
     if facts.servable and not any(fw == "panel" for fw in facts.apps.values()):
         facts.apps.setdefault("pn", "panel")
     return facts
+
+
+def _imports(facts: FileFacts, package: str) -> bool:
+    return any(name == package or name.startswith(f"{package}.") for name in facts.imports)
 
 
 def _read_decorators(node: ast.FunctionDef | ast.AsyncFunctionDef, facts: FileFacts) -> None:
@@ -276,6 +293,17 @@ def _read_decorators(node: ast.FunctionDef | ast.AsyncFunctionDef, facts: FileFa
                 facts.cli_options.append(opt)
 
 
+def _port_value(node: ast.expr | None, facts: FileFacts) -> int | None:
+    """A port given as a literal, a module constant (`DEFAULT_PORT`) or the CLI's `--port` default."""
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    if isinstance(node, ast.Name):
+        return facts.constants.get(node.id)
+    if isinstance(node, ast.Attribute) and node.attr == "port":
+        return facts.port_default
+    return None
+
+
 def _read_call(node: ast.Call, facts: FileFacts) -> None:
     full = _name(node.func)
     attr = full.rsplit(".", 1)[-1]
@@ -289,11 +317,14 @@ def _read_call(node: ast.Call, facts: FileFacts) -> None:
         name = _str_arg(node)
         if name:
             facts.cli_options.append(name)
+        if name == "--port":
+            facts.port_default = _port_value(next((k.value for k in node.keywords if k.arg == "default"), None), facts)
     elif attr == "servable" or (attr == "serve" and full.startswith(("pn.", "panel."))):
         facts.servable = True
     if attr in {"run", "run_server", "launch", "serve"}:
-        port = _kw(node, "port") or _kw(node, "server_port")
-        if isinstance(port, int):
+        given = next((k.value for k in node.keywords if k.arg in {"port", "server_port"}), None)
+        port = _port_value(given, facts)
+        if port is not None:
             facts.ports.append(port)
     if full.startswith("st.") and attr in STREAMLIT_WIDGETS:
         label = _str_arg(node)
@@ -355,11 +386,40 @@ def _writes_reached(facts: FileFacts, facts_by_module: dict[str, FileFacts]) -> 
     return hints
 
 
+def _project_imports(facts: FileFacts, by_module: dict[str, FileFacts]) -> set[str]:
+    """The project files (by rel path) a file imports: each import name resolved to its longest project module."""
+    found: set[str] = set()
+    for name in facts.imports:
+        probe = name
+        while probe:
+            target = _module_file(probe, by_module)
+            if target is not None and target is not facts:
+                found.add(target.rel)
+                break
+            probe = probe.rpartition(".")[0]
+    return found
+
+
+def _ui_surface(facts: FileFacts) -> list[str]:
+    return (
+        [f"route {r}" for r in facts.routes]
+        + facts.callbacks
+        + [f"component {c}" for c in facts.component_ids]
+        + [f"widget {w}" for w in facts.widgets]
+    )
+
+
 def scan(root: Path) -> list[Entry]:
     root = root.resolve()
+    if root == Path.home().resolve():
+        raise SystemExit("scan: refusing to treat the home directory as a project root; pass the project path")
     runner = _runner(root)
     all_facts = [facts for path in python_files(root) if (facts := read_facts(path, root)) is not None]
     by_module = {facts.module: facts for facts in all_facts if facts.module}
+    imported_by: dict[str, set[str]] = {}
+    for facts in all_facts:
+        for rel in _project_imports(facts, by_module):
+            imported_by.setdefault(rel, set()).add(facts.rel)
     entries: list[Entry] = []
     used_files: set[str] = set()
 
@@ -402,8 +462,12 @@ def scan(root: Path) -> list[Entry]:
 
     services = []
     dashboards = []
+    components: list[FileFacts] = []  # UI pieces another project module imports: tabs, pages, routers
     for facts in all_facts:
         frameworks = set(facts.apps.values())
+        if facts.apps and not facts.has_main and facts.rel in imported_by:
+            components.append(facts)
+            continue
         service_fw = next((fw for fw in ("fastapi", "flask", "starlette") if fw in frameworks), None)
         dash_fw = next((fw for fw in ("dash", "streamlit", "panel", "gradio") if fw in frameworks), None)
         if service_fw:
@@ -413,7 +477,7 @@ def scan(root: Path) -> list[Entry]:
         elif facts.has_main and facts.cli_framework and facts.rel not in used_files:
             mod = facts.module
             if mod and mod.endswith(".__main__"):
-                mod = mod[: -len(".__main__")]
+                mod = mod[: -len(".__main__")]  # `python -m pkg`; the install probe keeps pkg.__main__
             launch = f"{runner}python -m {mod}" if mod else f"{runner}python {facts.rel}"
             add(
                 Entry(
@@ -424,7 +488,7 @@ def scan(root: Path) -> list[Entry]:
                     launch=launch,
                     detected_by=f"__main__ guard + {facts.cli_framework}",
                     framework=facts.cli_framework,
-                    module=mod,
+                    module=facts.module,
                     surface=[f"command {c}" for c in facts.cli_commands] + [f"option {o}" for o in facts.cli_options],
                     writes=_writes_reached(facts, by_module),
                 )
@@ -460,10 +524,30 @@ def scan(root: Path) -> list[Entry]:
             )
         )
 
-    loose_callbacks = [c for facts in all_facts if not facts.apps for c in facts.callbacks]
+    # Pages, tabs and callback modules belong to the dashboard that imports them (directly or through another
+    # piece), else to the only dashboard there is.
+    pieces = components + [f for f in all_facts if not f.apps and (f.callbacks or f.component_ids or f.widgets)]
+
+    def owners(piece: FileFacts) -> set[str]:
+        seen, todo, found = {piece.rel}, [piece.rel], set()
+        dash_rels = {d.rel for d, _ in dashboards}
+        while todo:
+            for parent in imported_by.get(todo.pop(), set()):
+                if parent in dash_rels:
+                    found.add(parent)
+                elif parent not in seen:
+                    seen.add(parent)
+                    todo.append(parent)
+        return found
+
+    attached: dict[str, list[str]] = {}
+    for piece in pieces:
+        homes = owners(piece) or ({dashboards[0][0].rel} if len(dashboards) == 1 else set())
+        for home in homes:
+            attached.setdefault(home, []).extend(_ui_surface(piece))
     for facts, framework in dashboards:
         port = facts.ports[0] if facts.ports else DEFAULT_PORTS[framework]
-        if framework == "streamlit":
+        if framework == "streamlit" and not facts.has_main:
             launch = f"{runner}streamlit run {facts.rel} --server.port {port} --server.headless true"
         elif framework == "panel" and not facts.has_main:
             launch = f"{runner}panel serve {facts.rel} --port {port}"
@@ -471,7 +555,6 @@ def scan(root: Path) -> list[Entry]:
             launch = f"{runner}python -m {facts.module}"
         else:
             launch = f"{runner}python {facts.rel}"
-        callbacks = facts.callbacks + (loose_callbacks if len(dashboards) == 1 else [])
         add(
             Entry(
                 id=_entry_id("dashboard", Path(facts.rel).stem),
@@ -484,10 +567,7 @@ def scan(root: Path) -> list[Entry]:
                 module=facts.module,
                 port=port,
                 url=f"http://127.0.0.1:{port}/",
-                surface=[f"route {r}" for r in facts.routes]
-                + callbacks
-                + [f"component {c}" for c in facts.component_ids]
-                + [f"widget {w}" for w in facts.widgets],
+                surface=list(dict.fromkeys(_ui_surface(facts) + attached.get(facts.rel, []))),
                 writes=_writes_reached(facts, by_module),
             )
         )
@@ -550,7 +630,11 @@ def detected_block(entry: Entry) -> str:
         lines.append(f"- URL: {entry.url}")
     if entry.surface:
         lines.append("- Surface:")
-        lines.extend(f"  - `{item}`" for item in entry.surface)
+        components = [item for item in entry.surface if item.startswith("component ")]
+        shown = [item for item in entry.surface if not item.startswith("component ")] + components[:SHOW_COMPONENTS]
+        lines.extend(f"  - `{item}`" for item in shown)
+        if len(components) > SHOW_COMPONENTS:
+            lines.append(f"  - ... {len(components) - SHOW_COMPONENTS} more component ids (manifest.json)")
     lines.append("- Side-effect hints:" if entry.writes else "- Side-effect hints: none found by the scan")
     lines.extend(f"  - `{hint}`" for hint in entry.writes)
     lines += ["", DETECTED_END]
@@ -566,8 +650,8 @@ DRIVE = {
     ),
     "service": (
         "Start `{launch}` from this checkout in the background (after your last edit), wait until {url} answers, "
-        "then call each route the change touches with real HTTP (`curl -s -w '%{{http_code}}'` or `python -c` "
-        "with urllib): status code, body fields, and what the call persisted. Stop the server at the end."
+        "then call each route the change touches with real HTTP (`curl -s -w '%{{http_code}}'`; `curl.exe` from "
+        "PowerShell): status code, body fields, and what the call persisted. Stop the server at the end."
     ),
     "dashboard": (
         "Start `{launch}` from this checkout in the background (after your last edit) and wait until {url} "
@@ -657,6 +741,7 @@ persistence.
 SKILL_TEMPLATE = """---
 name: verify-{name}
 description: {description}
+disable-model-invocation: true
 ---
 
 # Verify {name}
@@ -670,7 +755,7 @@ python .claude/skills/verify-{name}/verify.py doctor
 ```
 
 Fix every `FAIL` before driving: a map that lags the code, a stale non-editable install or a server started
-before your last edit is not evidence. `verify.py smoke` launches every entry point once.
+before your last edit is not evidence.
 
 ## 2. Pick the feature files
 
@@ -704,16 +789,20 @@ Stop every server you started; delete outputs the drive wrote into its scratch d
 """
 
 
+def entry_table(entries: list[Entry]) -> str:
+    rows = [TABLE_BEGIN, "", "| Entry | Kind | Launch | URL |", "|---|---|---|---|"]
+    rows += [f"| [{e.id}](references/features/{e.id}.md) | {e.kind} | `{e.launch}` | {e.url or '-'} |" for e in entries]
+    return "\n".join([*rows, "", TABLE_END])
+
+
 def skill_md(name: str, entries: list[Entry]) -> str:
     kinds = ", ".join(sorted({e.kind for e in entries})) or "no entry points found"
-    rows = ["| Entry | Kind | Launch | URL |", "|---|---|---|---|"]
-    rows += [f"| [{e.id}](references/features/{e.id}.md) | {e.kind} | `{e.launch}` | {e.url or '-'} |" for e in entries]
     description = (
         f"Drive {name}'s real entry points ({kinds}) and prove a change on the production user path - doctor "
         "first, then success, error, empty and persistence paths, side effects checked, unreachable paths named. "
         f"Use before reporting a change to {name} as live-verified, and for a regression sweep."
     )
-    return SKILL_TEMPLATE.format(name=name, description=description, entry_table="\n".join(rows))
+    return SKILL_TEMPLATE.format(name=name, description=description, entry_table=entry_table(entries))
 
 
 def write_text(path: Path, text: str) -> None:
@@ -721,11 +810,11 @@ def write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
-def scaffold(root: Path, name: str, force: bool) -> int:
+def scaffold(root: Path, name: str, force: bool, dest: Path | None = None) -> int:
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
         print(f"scaffold: --name must be lowercase letters, digits and dashes, got {name!r}", file=sys.stderr)
         return 2
-    skill_dir = root / ".claude" / "skills" / f"verify-{name}"
+    skill_dir = dest or root / ".claude" / "skills" / f"verify-{name}"
     if skill_dir.exists() and not force:
         print(f"scaffold: {skill_dir} exists; use `verify.py refresh` to update it, or --force", file=sys.stderr)
         return 2
@@ -736,14 +825,14 @@ def scaffold(root: Path, name: str, force: bool) -> int:
         write_text(skill_dir / FEATURES / f"{entry.id}.md", feature_file(entry))
     write_text(skill_dir / MANIFEST, json.dumps(manifest_for(root, name, entries), indent=2) + "\n")
     shutil.copyfile(Path(__file__).resolve(), skill_dir / "verify.py")
-    print(f"wrote {skill_dir.relative_to(root).as_posix()}/ - {len(entries)} entry points:")
+    print(f"wrote {skill_dir.as_posix()}/ - {len(entries)} entry points:")
     for entry in entries:
         print(f"  {entry.id:<28} {entry.kind:<10} {entry.launch}")
     print("next: drive each entry point and replace every TODO in its feature file, then `verify.py doctor`")
     return 0
 
 
-# --- doctor, smoke, refresh -------------------------------------------------------------------
+# --- doctor and refresh -------------------------------------------------------------------
 
 
 def find_skill_dir(root: Path, given: str | None) -> Path | None:
@@ -766,12 +855,11 @@ def load_manifest(skill_dir: Path) -> dict[str, Any] | None:
 
 
 def venv_python(root: Path) -> Path | None:
-    for candidate in (root / ".venv" / "Scripts" / "python.exe", root / ".venv" / "bin" / "python"):
-        if candidate.is_file():
-            return candidate
-    env = os.environ.get("VIRTUAL_ENV")
-    if env:
-        for candidate in (Path(env) / "Scripts" / "python.exe", Path(env) / "bin" / "python"):
+    """The project's own `.venv`, else a shared `<workspace>/<name>env/.venv` beside it - never $VIRTUAL_ENV,
+    which may belong to another project."""
+    venvs = [root / ".venv", *sorted(root.parent.glob("*env/.venv"))]
+    for venv in venvs:
+        for candidate in (venv / "Scripts" / "python.exe", venv / "bin" / "python"):
             if candidate.is_file():
                 return candidate
     return None
@@ -790,15 +878,28 @@ def install_check(root: Path, python: Path, entry: dict[str, Any]) -> tuple[str,
     module = entry.get("module")
     if not module or entry.get("kind") == "web":
         return None
+    source = (root / entry["source"]).resolve()
+    if not source.is_file():
+        return None  # a console-script target the scan did not find: nothing to compare
+    # Run from outside the project: with cwd=root, `python -c` puts the root first on sys.path and a flat-layout
+    # package would be found in the tree while the console script runs a stale installed copy.
     probe = "import importlib.util,sys\ns=importlib.util.find_spec(sys.argv[1])\nprint(s.origin if s else '')"
     try:
-        out = subprocess.run(
-            [str(python), "-c", probe, module], capture_output=True, text=True, timeout=60, cwd=root, check=False
-        )
+        with tempfile.TemporaryDirectory() as empty:  # an empty cwd: nothing there can shadow the module
+            out = subprocess.run(
+                [str(python), "-c", probe, module],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                cwd=empty,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
     except (OSError, subprocess.SubprocessError) as exc:
         return ("WARN", f"{entry['id']}: could not ask {python} where {module} comes from ({exc})")
     origin = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else ""
-    source = (root / entry["source"]).resolve()
+    if origin in {"None", "namespace", "built-in", "frozen"}:
+        return ("WARN", f"{entry['id']}: {module} has no single source file to compare ({origin})")
     if out.returncode != 0 or not origin:
         return ("FAIL", f"{entry['id']}: {module} is not importable from {python} - install the project (uv sync)")
     installed = Path(origin).resolve()
@@ -881,86 +982,15 @@ def doctor(root: Path, skill_dir: Path, check_ports: bool = True) -> int:
     return 1 if failed else 0
 
 
-def _stop(proc: subprocess.Popen[bytes]) -> None:
-    if proc.poll() is not None:
-        return
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
-    else:
-        try:
-            os.killpg(proc.pid, 15)
-        except OSError:
-            proc.terminate()
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-
-
-def smoke(root: Path, skill_dir: Path, timeout: float) -> int:
-    manifest = load_manifest(skill_dir)
-    if manifest is None:
-        return 2
-    failed = 0
-    for entry in manifest["entries"]:
-        launch, port = entry["launch"], entry.get("port")
-        if entry["kind"] == "cli":
-            try:
-                out = subprocess.run(
-                    f"{launch} --help", shell=True, cwd=root, capture_output=True, text=True, timeout=timeout
-                )
-            except subprocess.TimeoutExpired:
-                print(f"FAIL {entry['id']}: `{launch} --help` did not finish in {timeout:.0f}s")
-                failed += 1
-                continue
-            ok = out.returncode == 0
-            failed += not ok
-            tail = (out.stderr or out.stdout).strip().splitlines()[-1:] or [""]
-            print(f"{'OK  ' if ok else 'FAIL'} {entry['id']}: `{launch} --help` exit {out.returncode} {tail[0][:120]}")
-            continue
-        if not port:
-            print(f"SKIP {entry['id']}: no port known for `{launch}` - drive it by hand")
-            continue
-        if port_open(port):
-            print(f"FAIL {entry['id']}: port {port} is already taken - stop that server first")
-            failed += 1
-            continue
-        proc = subprocess.Popen(
-            launch,
-            shell=True,
-            cwd=root,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            start_new_session=os.name != "nt",
-        )
-        status, deadline = "", time.monotonic() + timeout
-        try:
-            while time.monotonic() < deadline and proc.poll() is None:
-                if port_open(port):
-                    try:
-                        with urllib.request.urlopen(entry.get("url") or f"http://127.0.0.1:{port}/", timeout=10) as r:
-                            status = f"HTTP {r.status}"
-                    except urllib.error.HTTPError as exc:
-                        status = f"HTTP {exc.code}"
-                    except (urllib.error.URLError, OSError) as exc:
-                        status = f"no answer ({exc})"
-                    break
-                time.sleep(0.5)
-        finally:
-            _stop(proc)
-        raw = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
-        err = ANSI.sub("", raw).strip().splitlines()[-1:] or [""]
-        ok = status.startswith("HTTP ") and int(status.split()[1]) < 500
-        failed += not ok
-        print(f"{'OK  ' if ok else 'FAIL'} {entry['id']}: `{launch}` -> {status or 'never answered'} {err[0][:120]}")
-    print(f"smoke: {'FAIL' if failed else 'OK'} - {failed} of {len(manifest['entries'])} failed")
-    return 1 if failed else 0
-
-
-def _replace_block(text: str, begin: str, end: str, block: str) -> str:
-    start, stop = text.find(begin), text.find(end)
-    if start == -1 or stop == -1:
-        return text.rstrip("\n") + "\n\n" + block + "\n"
+def _replace_block(text: str, begin: str, end: str, block: str) -> str | None:
+    """The text with the block between the markers replaced; None when the markers are not exactly one pair in
+    order - writing then could swallow hand-written text, so the caller refuses instead."""
+    if text.count(begin) != 1 or text.count(end) != 1:
+        return None
+    start = text.find(begin)
+    stop = text.find(end, start)
+    if stop == -1:
+        return None
     return text[:start] + block + text[stop + len(end) :]
 
 
@@ -987,24 +1017,45 @@ def refresh(root: Path, skill_dir: Path) -> int:
     old_entries = {e["id"]: e for e in manifest["entries"]}
     recorded = set(old_entries)
     features = skill_dir / FEATURES
+    # Every rewrite is planned first: one file with broken markers stops the whole refresh, nothing half-written.
+    writes: list[tuple[Path, str, str]] = []
+    broken: list[str] = []
     for entry in entries:
         path = features / f"{entry.id}.md"
-        if path.is_file():
-            text = _replace_block(path.read_text(encoding="utf-8"), DETECTED_BEGIN, DETECTED_END, detected_block(entry))
-            todos = drift_todos(old_entries.get(entry.id, {}), entry)
-            if todos and DETECTED_END in text:
-                at = text.index(DETECTED_END) + len(DETECTED_END)
-                text = text[:at] + "\n\n" + "\n".join(todos) + text[at:]
-            write_text(path, text)
-            print(f"updated {path.name} (detected block{f', {len(todos)} TODO for what moved' if todos else ''})")
+        if not path.is_file():
+            writes.append((path, feature_file(entry), f"added   {path.name} - drive it and replace its TODO lines"))
+            continue
+        text = _replace_block(path.read_text(encoding="utf-8"), DETECTED_BEGIN, DETECTED_END, detected_block(entry))
+        if text is None:
+            broken.append(path.name)
+            continue
+        todos = drift_todos(old_entries.get(entry.id, {}), entry)
+        if todos:
+            at = text.index(DETECTED_END) + len(DETECTED_END)
+            text = text[:at] + "\n\n" + "\n".join(todos) + text[at:]
+        note = f", {len(todos)} TODO for what moved" if todos else ""
+        writes.append((path, text, f"updated {path.name} (detected block{note})"))
+    for target, begin, end, block in (
+        (features / "README.md", INDEX_BEGIN, INDEX_END, index_block(entries)),
+        (skill_dir / "SKILL.md", TABLE_BEGIN, TABLE_END, entry_table(entries)),
+    ):
+        text = _replace_block(target.read_text(encoding="utf-8"), begin, end, block) if target.is_file() else None
+        if text is None:
+            broken.append(target.name)
         else:
-            write_text(path, feature_file(entry))
-            print(f"added   {path.name} - drive it and replace its TODO lines")
+            writes.append((target, text, f"updated {target.name}"))
+    if broken:
+        for name_ in broken:
+            print(
+                f"FAIL {name_}: its `<!-- ... begin/end -->` markers are missing, repeated or out of order - restore "
+                "exactly one pair around the generated block; nothing was written"
+            )
+        return 1
+    for path, text, line in writes:
+        write_text(path, text)
+        print(line)
     for gone in sorted(recorded - {e.id for e in entries}):
         print(f"gone    {gone}.md - the entry point is no longer in the code: remove the file (git rm)")
-    index = features / "README.md"
-    text = index.read_text(encoding="utf-8") if index.is_file() else readme(entries)
-    write_text(index, _replace_block(text, INDEX_BEGIN, INDEX_END, index_block(entries)))
     write_text(skill_dir / MANIFEST, json.dumps(manifest_for(root, name, entries), indent=2) + "\n")
     print(f"manifest rewritten: {len(entries)} entry points; run `verify.py doctor` next")
     return 0
@@ -1023,7 +1074,11 @@ def default_root() -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="verify.py", description=__doc__.splitlines()[0] if __doc__ else None)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for cmd in ("scan", "scaffold", "doctor", "smoke", "refresh"):
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="backslashreplace")  # widget labels carry emoji
+    for cmd in ("scan", "scaffold", "doctor", "refresh"):
         p = sub.add_parser(cmd)
         p.add_argument("root", nargs="?", default=None)
         if cmd == "scan":
@@ -1031,12 +1086,11 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "scaffold":
             p.add_argument("--name", required=True)
             p.add_argument("--force", action="store_true")
-        if cmd in {"doctor", "smoke", "refresh"}:
+            p.add_argument("--dest", default=None, help="write the skill here instead of <root>/.claude/skills/")
+        if cmd in {"doctor", "refresh"}:
             p.add_argument("--skill", default=None, help="the verify-<name> skill directory")
         if cmd == "doctor":
             p.add_argument("--no-ports", action="store_true")
-        if cmd == "smoke":
-            p.add_argument("--timeout", type=float, default=60.0)
     args = parser.parse_args(argv)
     root = Path(args.root).resolve() if args.root else default_root()
     if not root.is_dir():
@@ -1056,15 +1110,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"scan: {len(entries)} entry point(s) under {root}")
         return 0
     if args.cmd == "scaffold":
-        return scaffold(root, args.name, args.force)
+        return scaffold(root, args.name, args.force, Path(args.dest).resolve() if args.dest else None)
     skill_dir = find_skill_dir(root, args.skill)
     if skill_dir is None:
         print(f"{args.cmd}: no single .claude/skills/verify-*/{MANIFEST} under {root}; pass --skill", file=sys.stderr)
         return 2
     if args.cmd == "doctor":
         return doctor(root, skill_dir, check_ports=not args.no_ports)
-    if args.cmd == "smoke":
-        return smoke(root, skill_dir, args.timeout)
     return refresh(root, skill_dir)
 
 

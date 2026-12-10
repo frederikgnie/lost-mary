@@ -18,6 +18,7 @@ import os
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,7 +49,7 @@ def write(root: Path, rel: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def run(fn, *args) -> tuple[int, str]:  # noqa: ANN001 - a test helper over the script's entry points
+def run(fn: Callable[..., int], *args: object) -> tuple[int, str]:
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         code = fn(*args)
@@ -314,6 +315,125 @@ finally:
         os.environ.pop("PYTHONPATH", None)
     else:
         os.environ["PYTHONPATH"] = old
+
+# --- shapes from the real forecast repos (OBF_orchestrator, OBF_ops) and the review of PR #52 ------------
+
+root = TMP / "tabs"
+write(root, "src/orch/__init__.py", "")
+write(root, "src/orch/app.py", "import streamlit as st\nfrom orch import registry_tab\nst.set_page_config()\n")
+write(root, "src/orch/registry_tab.py", "import streamlit as st\n\ndef render():\n    st.button('Promote')\n")
+write(root, "src/orch/pill_colors.py", "import streamlit as st\nRED = '#f00'\n")
+write(root, "src/orch/views.py", "from orch import pill_colors\n")
+write(
+    root, "src/orch/serve.py", "import streamlit\n\ndef main():\n    pass\n\nif __name__ == '__main__':\n    main()\n"
+)
+found = {e.id: e for e in vs.scan(root)}
+check(
+    "real shape: a Streamlit tab another module imports is no dashboard of its own",
+    "dashboard-registry-tab" not in found and "dashboard-pill-colors" not in found,
+    str(sorted(found)),
+)
+check(
+    "real shape: the tab's widgets belong to the app that imports it",
+    "widget st.button 'Promote'" in found.get("dashboard-app", vs.Entry("", "", "", "", "", "")).surface,
+    str(found.get("dashboard-app")),
+)
+serve = found.get("dashboard-serve")
+check(
+    "real shape: a Streamlit launcher with its own __main__ runs as a module",
+    bool(serve) and serve.launch == "python -m orch.serve",
+    str(serve and serve.launch),
+)
+
+root = TMP / "typer"
+write(root, "tool.py", "import typer\napp = typer.Typer()\n\n@app.callback()\ndef main():\n    pass\n")
+write(root, "board.py", "from dash import Dash\napp = Dash(__name__)\n")
+board = {e.id: e for e in vs.scan(root)}.get("dashboard-board")
+check("a Typer @app.callback() is no Dash callback", bool(board) and not board.surface, str(board and board.surface))
+
+root = TMP / "mainpkg"
+write(root, "src/mp/__init__.py", "")
+write(root, "src/mp/__main__.py", "import argparse\nargparse.ArgumentParser().parse_args()\n")
+mp = {e.id: e for e in vs.scan(root)}.get("cli-mp")
+check(
+    "a package's __main__ CLI launches as -m pkg but probes pkg.__main__",
+    bool(mp) and mp.launch == "python -m mp" and mp.module == "mp.__main__",
+    str(mp and (mp.launch, mp.module)),
+)
+old = os.environ.get("PYTHONPATH")
+os.environ["PYTHONPATH"] = str(root / "src")
+try:
+    result = vs.install_check(root, Path(sys.executable), vs.asdict(mp)) if mp else None
+    check(
+        "install: a __main__ CLI run from the source tree is OK, not STALE",
+        bool(result) and result[0] == "OK",
+        str(result),
+    )
+finally:
+    if old is None:
+        os.environ.pop("PYTHONPATH", None)
+    else:
+        os.environ["PYTHONPATH"] = old
+result = vs.install_check(root, Path(sys.executable), {"id": "x", "kind": "cli", "module": "gone", "source": "gone"})
+check("install: a target whose source file is missing is skipped, not failed", result is None, str(result))
+
+root = make_project("markers")
+dest = TMP / "elsewhere" / "verify-pf"
+code, out = run(vs.scaffold, root, "pf", False, dest)
+check(
+    "scaffold --dest writes outside the project",
+    code == 0 and (dest / "manifest.json").is_file() and not (root / ".claude").exists(),
+    out,
+)
+fill_todos(dest)
+service_md = dest / "references" / "features" / "service-api.md"
+text = service_md.read_text(encoding="utf-8")
+service_md.write_text(text.replace(vs.DETECTED_END, ""), encoding="utf-8")
+before = {p.name: p.read_text(encoding="utf-8") for p in (dest / "references" / "features").glob("*.md")}
+code, out = run(vs.refresh, root, dest)
+after = {p.name: p.read_text(encoding="utf-8") for p in (dest / "references" / "features").glob("*.md")}
+check(
+    "refresh: a lost end marker stops the refresh and writes nothing",
+    code == 1 and before == after and "FAIL service-api.md" in out,
+    out,
+)
+service_md.write_text(text, encoding="utf-8")
+(root / "src/pf/api.py").write_text(API.replace('"/health"', '"/healthz"'), "utf-8")
+code, out = run(vs.refresh, root, dest)
+check("refresh: with the markers back it runs", code == 0, out)
+code, out = run(vs.doctor, root, dest, False)
+check("doctor: the renamed route is a TODO until driven", code == 1 and "INCOMPLETE service-api" in out, out)
+(root / "src/pf/cli.py").write_text(CLI, "utf-8")
+write(root, "pyproject.toml", PYPROJECT.replace('pf = "pf.cli:main"', 'pfx = "pf.cli:main"'))
+code, out = run(vs.refresh, root, dest)
+check(
+    "refresh: the SKILL.md launch table follows a renamed console script",
+    "`uv run pfx`" in (dest / "SKILL.md").read_text(encoding="utf-8"),
+    out,
+)
+
+root = TMP / "port"
+write(
+    root,
+    "web.py",
+    "import argparse\nimport uvicorn\nfrom fastapi import FastAPI\nDEFAULT_PORT = 8503\napp = FastAPI()\n\n"
+    "def main():\n    p = argparse.ArgumentParser()\n    p.add_argument('--port', type=int, default=DEFAULT_PORT)\n"
+    "    a = p.parse_args()\n    uvicorn.run(app, port=a.port)\n\nif __name__ == '__main__':\n    main()\n",
+)
+web = vs.scan(root)
+check(
+    "real shape: a port from a module constant via --port's default (OBF_pnl serves on 8503)",
+    len(web) == 1 and web[0].port == 8503,
+    str([(e.id, e.port) for e in web]),
+)
+
+home_root = Path.home()
+try:
+    vs.scan(home_root)
+    refused = False
+except SystemExit:
+    refused = True
+check("scan refuses the home directory as a project root (it would write a global skill)", refused)
 
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{len(failures)} failure(s)" if failures else "\nall passed")

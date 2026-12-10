@@ -470,7 +470,7 @@ if ($IncompleteCount -gt 0) {
     exit 3
 }
 Write-Host "Agents installed in:          $DestAgents  (explore, implement, review)"
-Write-Host "Skills installed in:          $DestSkills  (/lost-mary, /validate, /pr, /ledger)"
+Write-Host "Skills installed in:          $DestSkills  (/lost-mary, /validate, /pr, /ledger, /create-verification-skill, /maintain-verification-skill)"
 Write-Host "Hook scripts + rules in:      $DestLib"
 Write-Host "Operating rules imported by:  $ClaudeMd"
 Write-Host ''
