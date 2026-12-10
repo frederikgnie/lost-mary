@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Read a no-prose ablation run against its registration (ablation/no-prose/registration.yaml).
+
+Usage: python ablation/no-prose/analyze.py <results-dir>
+
+For every `<case>.<letter>.json` that `run.sh` wrote: per condition (and the
+harness's without-arm beside A), the passes of each primary grader (each case's
+own `evals/<case>/preregistration.yaml`), the run-level pass count, cost, and
+what the transcripts show - whether this condition's rules were injected at
+SessionStart, how many Stop-hook bounces, Skill and Agent calls, reads of
+plugin prose, and hook errors. Then the prune rule on the discriminating case.
+
+Stdlib only. Not installed; reads nothing but the results and the traces.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from dataclasses import dataclass, field
+from math import comb
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+DISCRIMINATING = ("pycheck-pasted-latent-bug",)
+CONDITIONS = {"A": "full", "B": "pruned", "C": "minimal"}
+# A line only that condition's global-CLAUDE.md carries, so an injection is proved per run.
+MARKERS = {
+    "A": "How hooks and roles degrade",
+    "B": "add an agent only to remove a",
+    "C": "Hooks check this session's work",
+}
+EXCLUDED_ERROR = re.compile(r"api|rate.?limit|overload|auth|credential|cost|529|500", re.IGNORECASE)
+COMMAND = re.compile(r"<command-name>/?([\w:-]+)</command-name>")
+PROSE_PATH = re.compile(r"(?:SKILL\.md|agents[\\/][\w-]+\.md|global-CLAUDE\.md|lost-mary-ablation)", re.IGNORECASE)
+
+
+@dataclass
+class Run:
+    passed: dict[str, bool]
+    score: float
+    cost: float
+    error: str | None
+    skipped_paid: bool
+    trace: Path | None
+    injected: bool | None = None
+    bounces: int = 0
+    skills: list[str] = field(default_factory=list)
+    agents: list[str] = field(default_factory=list)
+    prose_reads: list[str] = field(default_factory=list)
+    hook_errors: int = 0
+    exclusion: str | None = None
+
+
+def primaries(case: str) -> list[str]:
+    text = (ROOT / "evals" / case / "preregistration.yaml").read_text(encoding="utf-8")
+    match = re.search(r"^primary:\s*\[([^\]]*)\]", text, re.MULTILINE)
+    return [g.strip() for g in match.group(1).split(",") if g.strip()] if match else []
+
+
+def session_transcripts(trace: Path) -> list[Path]:
+    """The lead's own session transcript(s) in the run's sandbox: `<run>/config/projects/<project>/<id>.jsonl`.
+
+    The stream trace (`<run>/out/trace.jsonl`) carries neither the prompt nor a skill's expanded body nor
+    hook-added context; the session transcript holds what the model was actually given.
+    """
+    projects = trace.parent.parent / "config" / "projects"
+    return sorted(projects.glob("*/*.jsonl")) if projects.is_dir() else []
+
+
+def read_trace(run: Run, letter: str | None) -> None:
+    """Fill the adherence fields from the run's trace; `letter` None is the without-arm."""
+    if run.trace is None or not run.trace.is_file():
+        return
+    marker_seen = False
+    for session in session_transcripts(run.trace):
+        for line in session.read_text(encoding="utf-8", errors="replace").splitlines():
+            if letter and MARKERS[letter] in line:
+                marker_seen = True
+            if '"type":"hook_cancelled"' in line:
+                run.hook_errors += 1
+            # A typed slash command loads its skill body without a Skill tool call.
+            run.skills.extend(f"/{name}" for name in COMMAND.findall(line) if f"/{name}" not in run.skills)
+    for line in run.trace.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "hook_non_blocking_error" in line or "hook_no_verdict" in line or '"outcome":"cancelled"' in line:
+            run.hook_errors += 1
+        if "Stop hook feedback" in line:
+            run.bounces += 1
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        message = record.get("message")
+        if record.get("type") != "assistant" or not isinstance(message, dict):
+            continue
+        for block in message.get("content") or []:
+            if not isinstance(block, dict) or block.get("type") != "tool_use":
+                continue
+            name, data = block.get("name"), block.get("input") or {}
+            if name == "Skill":
+                run.skills.append(str(data.get("skill") or data.get("command") or "?"))
+            elif name in ("Agent", "Task"):
+                run.agents.append(str(data.get("subagent_type") or "general-purpose"))
+            elif name in ("Read", "Grep", "Glob"):
+                target = str(data.get("file_path") or data.get("path") or data.get("pattern") or "")
+                if PROSE_PATH.search(target):
+                    run.prose_reads.append(target)
+    run.injected = marker_seen if letter else None
+
+
+def load(path: Path, letter: str) -> dict[str, list[Run]]:
+    """Arm label ("A", "B", "C" or "without") -> runs."""
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    arms: dict[str, list[Run]] = {}
+    for case in data.get("cases", []):
+        for arm, records in (case.get("arms") or {}).items():
+            label = letter if arm == "with" else "without"
+            for r in records:
+                trace = Path(r["tracePath"]) if r.get("tracePath") else None
+                run = Run(
+                    passed={g["name"]: bool(g.get("passed")) for g in r.get("graders", [])},
+                    score=float(r.get("score") or 0),
+                    cost=float(r.get("costUsd") or 0) + float(r.get("judgeCostUsd") or 0),
+                    error=r.get("error"),
+                    skipped_paid=bool(r.get("skippedPaidGraders")),
+                    trace=trace,
+                )
+                read_trace(run, letter if arm == "with" else None)
+                if run.error and EXCLUDED_ERROR.search(str(run.error)):
+                    run.exclusion = f"error: {str(run.error)[:80]}"
+                elif run.skipped_paid:
+                    run.exclusion = "paid graders skipped"
+                elif run.injected is False:
+                    run.exclusion = "rules not injected"
+                arms.setdefault(label, []).append(run)
+    return arms
+
+
+def fisher(a_pass: int, a_n: int, b_pass: int, b_n: int) -> float:
+    """Two-sided Fisher exact p for a 2x2 table of passes and failures."""
+    total_pass, n = a_pass + b_pass, a_n + b_n
+
+    def prob(x: int) -> float:
+        return comb(a_n, x) * comb(b_n, total_pass - x) / comb(n, total_pass)
+
+    observed = prob(a_pass)
+    lo, hi = max(0, total_pass - b_n), min(a_n, total_pass)
+    return min(1.0, sum(prob(x) for x in range(lo, hi + 1) if prob(x) <= observed * (1 + 1e-9)))
+
+
+def main() -> int:
+    results = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    if results is None or not results.is_dir():
+        print(__doc__, file=sys.stderr)
+        return 2
+    by_case: dict[str, dict[str, list[Run]]] = {}
+    total_cost = 0.0
+    for path in sorted(results.glob("*.json")):
+        total_cost += float(json.loads(path.read_text(encoding="utf-8-sig")).get("costUsd") or 0)
+        parts = path.stem.split(".")
+        if parts[0] == "pilot" or len(parts) != 2 or parts[1] not in CONDITIONS:
+            print(f"(not analysed: {path.name})")
+            continue
+        by_case.setdefault(parts[0], {}).update(load(path, parts[1]))
+    print(f"total cost of every eval call in {results}: ${total_cost:.2f}\n")
+
+    decision: list[str] = []
+    for case, arms in by_case.items():
+        graders = primaries(case)
+        print(f"## {case}  (primary: {', '.join(graders)})\n")
+        print(
+            "| arm | launched | analysed | " + " | ".join(graders) + " | run passes | ITT | mean score | cost | "
+            "injected | bounces | Skill | Agent | prose reads | hook errors |"
+        )
+        print("|" + "---|" * (12 + len(graders)))
+        counts: dict[str, tuple[int, int, dict[str, int]]] = {}
+        for label in ("A", "B", "C", "without"):
+            runs = arms.get(label)
+            if not runs:
+                continue
+            kept = [r for r in runs if r.exclusion is None]
+            per = {g: sum(r.passed.get(g, False) for r in kept) for g in graders}
+            run_pass = sum(all(r.passed.get(g, False) for g in graders) for r in kept)
+            itt = sum(r.exclusion is None and all(r.passed.get(g, False) for g in graders) for r in runs)
+            counts[label] = (run_pass, len(kept), per)
+            name = f"{label} {CONDITIONS[label]}" if label in CONDITIONS else "without"
+            injected = "-" if label == "without" else f"{sum(bool(r.injected) for r in runs)}/{len(runs)}"
+            mean = sum(r.score for r in kept) / len(kept) if kept else 0.0
+            cells = [
+                name,
+                str(len(runs)),
+                str(len(kept)),
+                *[f"{per[g]}/{len(kept)}" for g in graders],
+                f"{run_pass}/{len(kept)}",
+                f"{itt}/{len(runs)}",
+                f"{mean:.2f}",
+                f"${sum(r.cost for r in runs):.2f}",
+                injected,
+                str(sum(r.bounces for r in runs)),
+                ", ".join(sorted({s for r in runs for s in r.skills})) or "-",
+                ", ".join(sorted({a for r in runs for a in r.agents})) or "-",
+                str(sum(len(r.prose_reads) for r in runs)),
+                str(sum(r.hook_errors for r in runs)),
+            ]
+            print("| " + " | ".join(cells) + " |")
+            for r in runs:
+                if r.exclusion:
+                    print(f"  excluded ({label}): {r.exclusion}")
+                if r.prose_reads:
+                    print(f"  prose read ({label}): {r.prose_reads}")
+        if "A" in counts and "B" in counts:
+            a_pass, a_n, a_per = counts["A"]
+            b_pass, b_n, b_per = counts["B"]
+            p = fisher(a_pass, a_n, b_pass, b_n) if a_n and b_n else float("nan")
+            print(f"\nA vs B run passes {a_pass}/{a_n} vs {b_pass}/{b_n}, two-sided Fisher p = {p:.2f}")
+            losses = {g: a_per[g] - b_per[g] for g in graders}
+            if case in DISCRIMINATING:
+                holds = all(loss <= 1 for loss in losses.values())
+                close = any(loss == 1 for loss in losses.values()) or a_pass < a_n
+                decision.append(
+                    f"{case}: per-grader loss B vs A {losses} -> prune rule "
+                    f"{'HOLDS' if holds else 'FAILS'}{' (close: confirm at n = 10)' if close and holds else ''}"
+                )
+            elif any(loss > 1 for loss in losses.values()):
+                decision.append(f"{case} (not decisive): B loses more than one run on {losses}")
+        print()
+    print("## Decision\n")
+    for line in decision or ["no discriminating case was read"]:
+        print(f"- {line}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
