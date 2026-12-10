@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavioural tests for the merge gate's patch-level review stamps and its gate-loosening countersign:
+"""Behavioural tests for the merge gate's patch-level review stamps and its gate-loosening evidence check:
 scripts/pr-state.py, and the merge and stamp checks of scripts/guard-shared-checkouts.py. Exit 0 = all passed.
 
 Everything runs in a throwaway temp dir: HOME/USERPROFILE, the stamp file ($LOST_MARY_STATE_DIR) and the
@@ -126,7 +126,7 @@ commit(
     },
 )
 
-PR: dict[str, Any] = {"repo": "o/r", "number": "41", "head": "", "base": "main", "labels": []}
+PR: dict[str, Any] = {"repo": "o/r", "number": "41", "head": "", "base": "main", "labels": [], "body": ""}
 
 
 def fake_gh(args: list[str], cwd: str | None = None) -> Any:
@@ -139,6 +139,7 @@ def fake_gh(args: list[str], cwd: str | None = None) -> Any:
             "baseRefName": PR["base"],
             "state": "OPEN",
             "labels": [{"name": name} for name in PR["labels"]],
+            "body": PR["body"],
         }
     if args[:2] == ["pr", "list"]:
         return []
@@ -214,9 +215,9 @@ def merge(number: str, repo: str, history: str, mode: str = "auto") -> tuple[str
     return guard.merge_verdict(f"gh pr merge {number} -R {repo} --squash", history, "", str(REPO), False, mode)
 
 
-def stamp(gates: str = "", evidence: str = "") -> tuple[int, str]:
+def stamp() -> tuple[int, str]:
     ps.PATCHES.clear()
-    code, text = ps.stamp(PR["number"], PR["repo"], "quick", REPO, gates, evidence)
+    code, text = ps.stamp(PR["number"], PR["repo"], "quick", REPO)
     ps.drain_notes()
     return code, text
 
@@ -315,131 +316,48 @@ ps.GH_TEXT = saved
 ps.drain_notes()
 
 
-# === 2. Gate-loosening countersign ==============================================================================
+# === 2. Gate loosening: the label and the evidence section =====================================================
 git("switch", "-q", "main")
 git("switch", "-q", "-c", "feat/gate")
 WIDER = HOOK.replace("status|log", "status|log|push")
 G1 = commit("widen the allow pattern", {"scripts/hook.py": WIDER})
 LM = "o/lost-mary"
 at(LM, "41", G1)
-EVIDENCE = "python scripts/replay-commands.py: `git push` now allowed in 3 of 29,998 recorded calls"
-
 code, text = stamp()
 check(
-    "gate: a stamp of a diff touching a hook, undeclared -> refused, naming the pattern",
-    code == 2 and "touches gate surfaces" in text and "a pattern changed - ALLOWED_RE" in text,
+    "gate: a stamp of a diff touching a hook -> recorded, with a note naming the pattern and the label",
+    code == 0 and "a pattern changed - ALLOWED_RE" in text and "`loosens-gate`" in text,
     text,
 )
-code, text = stamp("loosens", "it is fine")
-check(
-    "gate: --loosens-gate without evidence naming a replay or test -> refused", code == 2 and "evidence" in text, text
-)
-held, _ = merge("41", LM, T_OWN)
-check(
-    "gate: no stamp, own review, diff touches a gate -> merge held until the reviewer declares",
-    held is not None and "touches gate surfaces" in held and "--keeps-gates" in held,
-    str(held),
-)
-code, text = stamp("loosens", EVIDENCE)
-check("gate: --loosens-gate with evidence -> recorded", code == 0 and "countersign" in text, text)
 held, _ = merge("41", LM, T_NONE)
-check(
-    "gate: loosening stamped with evidence, no countersign -> merge held",
-    held is not None and "loosens a gate" in held and "pr-state.py countersign 41" in held,
-    str(held),
-)
+check("gate: ... the note is a warning, never a hold", held is None, str(held))
+at("o/r", "41", G1)
+code, text = stamp()
+check("gate: no note outside the repositories GATE_REPOS names", code == 0 and "note:" not in text, text)
+
+at(LM, "41", G1, labels=("loosens-gate",))
 held, _ = merge("41", LM, T_OWN)
 check(
-    "gate: ... and a review in the merging session does not stand in for the countersign",
-    held is not None and "loosens a gate" in held,
+    "gate: labelled loosens-gate, no evidence section in the body -> merge held",
+    held is not None and "## Loosens a gate" in held and "its body has none" in held,
     str(held),
 )
-
-SIGN = f"python scripts/pr-state.py countersign 41 -R {LM}"
-STAMPED = shell(
-    "s1",
-    f'python scripts/pr-state.py reviewed 41 -R {LM} --loosens-gate --evidence "{EVIDENCE}"',
-    f"recorded: {LM}#41 reviewed at {G1[:9]} (feat/gate -> main, quick tests)",
-)
-t_author = transcript("author", [*review("r1"), *STAMPED, *review("r2")])
-held = guard.check_stamp(SIGN, t_author, "", str(REPO))
+PR["body"] = "## Summary\nWider.\n\n## Loosens a gate\nIt is fine, trust me.\n\n## Test plan\nreplay later\n"
+held, _ = merge("41", LM, T_OWN)
 check(
-    "gate: countersign from the session that wrote the stamp -> held",
-    held is not None and "no owner countersigns its own verdict" in held,
+    "gate: ... an evidence section naming no replay or test -> held",
+    held is not None and "names no replay or test" in held,
     str(held),
 )
-held = guard.check_stamp(SIGN, T_NONE, "", str(REPO))
-check(
-    "gate: countersign with no review in the session -> held",
-    held is not None and "countersign 41" in held and "fresh review" in held,
-    str(held),
+PR["body"] = (
+    "## Summary\nWider.\n\n### Loosens a gate\n`python scripts/replay-commands.py`: `git push` now allowed, "
+    "3 of 29,998 recorded calls change verdict.\n"
 )
-other = shell(
-    "s9",
-    "python scripts/pr-state.py reviewed 50 -R o/x --keeps-gates",
-    "recorded: o/x#50 reviewed at 123456789 (b -> main, quick tests)",
-)
-held = guard.check_stamp(SIGN, transcript("spent", [*review("r1"), *other]), "", str(REPO))
-check("gate: countersign whose review a stamp already spent -> held", held is not None, str(held))
-failed = shell("s1", f"python scripts/pr-state.py reviewed 41 -R {LM}", "pr-state: gh cannot read PR 41", error=True)
-held = guard.check_stamp(SIGN, transcript("failed-stamp", [*failed, *review("r1")]), "", str(REPO))
-check("gate: a failed stamp attempt does not make the session the author", held is None, str(held))
-held = guard.check_stamp(SIGN + " && git push", transcript("chained", review("r1")), "", str(REPO))
-check("gate: countersign chained with another command -> held", held is not None and "alone" in held, str(held))
-t_signer = transcript("signer", review("r7"))
-held = guard.check_stamp(SIGN, t_signer, "", str(REPO))
-check("gate: countersign from another session after its own review -> allowed", held is None, str(held))
-
-ps.PATCHES.clear()
-code, text = ps.countersign("41", LM, REPO)
-check("gate: pr-state countersign -> recorded", code == 0 and f"recorded: {LM}#41 countersigned at" in text, text)
-check("gate: ... the guard reads that line as a stamp's result", guard.RECORDED.search(text) is not None, text)
+held, _ = merge("41", LM, T_OWN)
+check("gate: labelled loosens-gate, with the evidence section -> merge allowed", held is None, str(held))
 held, allow = merge("41", LM, T_NONE)
-check(
-    "gate: stamped with evidence and countersigned -> merge allowed, pinned",
-    held is None and allow is not None and allow.command.endswith(f"--match-head-commit {G1}"),
-    f"{held} {allow}",
-)
-code, text = stamp("keeps")
-check("gate: once a stamp said it loosens, a later --keeps-gates is refused", code == 2 and "once said" in text, text)
-
-G2 = commit("widen it further", {"scripts/hook.py": WIDER.replace("|push", "|push|reset")})
-at(LM, "41", G2)
-held, _ = merge("41", LM, T_OWN)
-check(
-    "gate: a push after the countersign -> held for both a new stamp and a new countersign",
-    held is not None and "reviewer's evidence" in held and "a countersign for that patch" in held,
-    str(held),
-)
-
-ps.GH = lambda args, cwd=None: None
-held, _ = merge("41", LM, T_OWN)
-check(
-    "gate: gh cannot read a PR a stamp marks as loosening -> held, not merged on the own review",
-    held is not None and "gh cannot read the PR" in held,
-    str(held),
-)
-held, _ = merge("41", "o/r", T_OWN)
-check("gate: ... any other PR falls back to the own review, as before", held is None, str(held))
-ps.GH = fake_gh
-
-git("switch", "-q", "main")
-git("switch", "-q", "-c", "feat/label")
-L1 = commit("harmless", {"b.txt": "base, labelled\n"})
-at("o/q", "7", L1, labels=("loosens-gate",))
-code, text = stamp("keeps")
-check("gate: the loosens-gate label refuses a --keeps-gates stamp", code == 2 and "label" in text, text)
-held, _ = merge("7", "o/q", T_OWN)
-check("gate: the label holds the merge without a countersign", held is not None and "label" in held, str(held))
-
-at("o/plain", "8", G1)
-held, _ = merge("8", "o/plain", T_OWN)
-check("gate: the heuristic reads only the repositories GATE_REPOS names", held is None, str(held))
-git("switch", "-q", "--detach", G1)
-at("p/lost-mary", "9", G1)
-code, text = stamp("keeps")
-held, _ = merge("9", "p/lost-mary", T_NONE)
-check("gate: declared kept by the reviewer -> merge allowed on the stamp", code == 0 and held is None, f"{text} {held}")
+check("gate: ... and on the stamp alone, pinned", held is None and allow is not None, f"{held} {allow}")
+PR["body"] = ""
 
 
 # === 3. The heuristic on real diffs =============================================================================

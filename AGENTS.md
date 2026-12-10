@@ -364,8 +364,8 @@ call, beside what really happened (refused, blocked, ran, no-result). Like `usag
 not installed and reads nothing but transcripts. Re-run it after changing the
 merge check: every `refused` row should be held, few `ran` rows should be.
 It replays with gh off (a merged PR's head today says nothing about the call
-then), so the review stamps, their patches and the gate countersign are not
-replayed: `tests/test-merge-gate.py` pins those, with a real rebase and
+then), so the review stamps, their patches and the `loosens-gate` check are
+not replayed: `tests/test-merge-gate.py` pins those, with a real rebase and
 `git patch-id`, and runs `gate_hits()` over PR #49's diff.
 `python scripts/replay-commands.py` does the same for the shared-checkout
 check: every recorded command through this checkout's guard and the guard

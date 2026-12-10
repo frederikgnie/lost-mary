@@ -33,30 +33,28 @@ lesser change; the refusal lists the moved file and its re-review is cheap. A
 diff gh cannot give (too large, gh failing, out of time) means no patch: the
 stamp then covers its exact head only, as before patches were recorded.
 
-Gate loosening (pstack, "Agent manager": "no owner merges on its own verdict").
-A PR that loosens a gate - a hook that allows more, a permission or allowlist
-entry, a row gone from ENFORCEMENT.md - merges only on the reviewer's evidence
-plus a countersign from another session. A PR is loosening when it carries the
-`loosens-gate` label or any of its review stamps says so (`--loosens-gate`);
-once said, it stays said for that PR. In the repositories GATE_REPOS names (this
-library), a diff touching a gate surface (gate_hits()) must be declared by the
-stamp: `--keeps-gates` or `--loosens-gate`; the heuristic forces the reviewer's
-answer, it does not decide it.
+Gate loosening - the light version. A PR the reviewer found to loosen a gate (a
+hook that allows more, a permission or allowlist entry, a row gone from
+ENFORCEMENT.md) is labelled `loosens-gate`, and its body carries a `## Loosens a
+gate` section naming the replay or test run that shows what it now allows, and
+what it showed. The guard holds the merge of a labelled PR until that section is
+there, reading both from the `gh pr view` answer it already asks for - no call of
+its own. pstack's second step, a countersign from another session, is not built:
+`replay-merges.py` replays with gh off, so it cannot show one merge a
+countersign would have caught that a single review missed, and none of main's
+191 commits is a revert (2026-12-10) - no loosening is on record that one
+review let through. Build it when one is. In the repositories GATE_REPOS names (this library) a
+stamp whose diff touches a gate surface (gate_hits(), a heuristic) says so in
+its output, naming the label and the section - a warning, never a hold.
 
   python pr-state.py reviewed <n> [-R owner/repo] [--tests quick|full|none]
-                              [--keeps-gates | --loosens-gate --evidence TEXT]
       Stamp PR <n> as reviewed at its current head and patch. Run it in the PR
       branch's worktree, after the review's findings are fixed and pushed: the
       local HEAD must be the PR's head and no tracked file may be changed, so the
       stamp names the tree the session reviewed. The guard lets this command run
       only in a session that spawned `review` since its last merge of another PR -
       the same evidence a merge needs. `--tests` says which tier ran
-      (informational). `--evidence` names the replay or test run that shows what
-      a loosening now allows, and what it showed.
-  python pr-state.py countersign <n> [-R owner/repo]
-      Countersign a loosening PR's review stamp at its current head. The guard
-      lets it run only in a session that did not write that review stamp, after a
-      `review` that finished there since its last stamp or merge of any PR.
+      (informational).
   python pr-state.py status <n> [-R owner/repo]
       The PR's head, base, review stamp, gate state and whether its base is a
       merged branch.
@@ -114,8 +112,8 @@ SHA = re.compile(r"[0-9a-f]{40}")
 GATE_LABEL = "loosens-gate"
 GATE_REPOS_ENV = "LOST_MARY_GATE_REPOS"  # comma list of repositories (owner/name or name) gate_hits() reads
 GATE_REPOS = ("lost-mary",)
-DECLARED = ("keeps", "loosens", "none")  # a stamp's `gates` once the reviewer, or a diff with no hits, has said
 EVIDENCE = re.compile(r"replay|test", re.I)  # what a loosening's evidence must name
+EVIDENCE_HEADING = re.compile(r"^#{1,6}\s*Loosens a gate\b[^\n]*$", re.I | re.M)
 
 
 @dataclass(frozen=True)
@@ -128,6 +126,7 @@ class Pr:
     state: str  # OPEN | MERGED | CLOSED
     url: str
     labels: tuple[str, ...] = ()
+    body: str = ""
 
 
 @dataclass(frozen=True)
@@ -202,7 +201,7 @@ def drain_notes() -> list[str]:
 
 def view(number: str, repo: str | None = None, cwd: str | None = None) -> Pr | None:
     """PR `number` (of `repo`, else of the repository gh finds from `cwd`), or None when gh cannot say."""
-    args = ["pr", "view", number, "--json", "number,url,headRefOid,headRefName,baseRefName,state,labels"]
+    args = ["pr", "view", number, "--json", "number,url,headRefOid,headRefName,baseRefName,state,labels,body"]
     data = GH([*args, "-R", repo] if repo else args, cwd)
     if not isinstance(data, dict):
         return None
@@ -221,6 +220,7 @@ def view(number: str, repo: str | None = None, cwd: str | None = None) -> Pr | N
         str(data.get("state") or "").upper(),
         url,
         tuple(str(x.get("name") or "") for x in labels if isinstance(x, dict)) if isinstance(labels, list) else (),
+        str(data.get("body") or ""),
     )
 
 
@@ -495,8 +495,7 @@ def stale_base(pr: Pr, cwd: str | None, keep: frozenset[str] = frozenset()) -> s
 
 
 def read_rows() -> list[dict[str, Any]]:
-    """Every readable stamp line, in the order written: review stamps (no `kind`, or "review") and countersigns.
-    An unreadable file or line counts as none."""
+    """Every readable stamp line, in the order written. An unreadable file or line counts as none."""
     rows: list[dict[str, Any]] = []
     try:
         lines = records_path().read_text(encoding="utf-8", errors="replace").splitlines()
@@ -513,33 +512,23 @@ def read_rows() -> list[dict[str, Any]]:
     return rows
 
 
-def is_review(row: dict[str, Any]) -> bool:
-    return row.get("kind", "review") == "review"
-
-
 def read_records() -> dict[tuple[str, str], dict[str, Any]]:
-    """The latest review stamp per (repo, number)."""
-    return {(r["repo"], r["pr"]): r for r in read_rows() if is_review(r)}
-
-
-def rows_of(pr: Pr) -> list[dict[str, Any]]:
-    """Every stamp line of PR `pr`, in the order written."""
-    return [r for r in read_rows() if (r["repo"], r["pr"]) == (pr.repo, pr.number)]
+    """The latest stamp per (repo, number)."""
+    return {(r["repo"], r["pr"]): r for r in read_rows()}
 
 
 def covers(row: dict[str, Any], pr: Pr) -> tuple[bool, str]:
-    """Whether a stamp line covers PR `pr` as it is now - its base, and its head or that head's patch - and,
-    when it does not, a line saying what changed: the files that moved, when both patches are known."""
-    what = "countersigned" if row.get("kind") == "countersign" else "reviewed"
+    """Whether a stamp covers PR `pr` as it is now - its base, and its head or that head's patch - and, when it
+    does not, a line saying what changed: the files that moved, when both patches are known."""
     sha, name = row["sha"], f"{pr.repo}#{pr.number}"
     if row.get("base", pr.base) != pr.base:
         return False, (
-            f"{name} was {what} against {row.get('base')}, but it now targets {pr.base}: review its diff against "
+            f"{name} was reviewed against {row.get('base')}, but it now targets {pr.base}: review its diff against "
             f"{pr.base}, then stamp it again"
         )
     if sha == pr.head:
         return True, ""
-    moved_on = f"{name} was {what} at {sha[:9]}, but its head is now {pr.head[:9]}"
+    moved_on = f"{name} was reviewed at {sha[:9]}, but its head is now {pr.head[:9]}"
     recorded, files = row.get("patch"), row.get("files")
     if not recorded or not isinstance(files, dict):
         return False, f"{moved_on}: review `git diff {sha[:9]}..{pr.head[:9]}`, then stamp it again"
@@ -575,61 +564,31 @@ def review_status(pr: Pr) -> tuple[bool, str]:
     return True, line
 
 
-def loosening(pr: Pr, rows: list[dict[str, Any]]) -> str | None:
-    """Why PR `pr` counts as loosening a gate, else None: the label, or any of its review stamps saying so."""
-    if GATE_LABEL in pr.labels:
-        return f"it carries the `{GATE_LABEL}` label"
-    if any(is_review(r) and r.get("gates") == "loosens" for r in rows):
-        return "a review stamp of it says it loosens a gate"
-    return None
+def evidence_section(body: str) -> str | None:
+    """The text under the PR body's `## Loosens a gate` heading (any level), up to the next heading, else None."""
+    found = EVIDENCE_HEADING.search(body.replace("\r\n", "\n"))
+    if not found:
+        return None
+    rest = body.replace("\r\n", "\n")[found.end() :]
+    following = re.search(r"^#{1,6}\s", rest, re.M)
+    return (rest[: following.start()] if following else rest).strip()
 
 
-def gate_hold(pr: Pr, reviewed: bool) -> str | None:
-    """Why a merge of PR `pr` must wait on its gates, else None. `reviewed`: review_status() said a stamp covers it.
-
-    A loosening PR (loosening()) needs a review stamp for its current patch declaring `--loosens-gate` with the
-    reviewer's evidence, and a countersign for that patch - the session's own review is not enough. Any other PR
-    in a repository GATE_REPOS names whose diff touches a gate surface (gate_hits()) needs a stamp for its current
-    patch that declares the reviewer's answer. A diff that cannot be read leaves that second check undone, with a
-    note - as with no gh answer at all, the session's own review decides."""
-    rows = rows_of(pr)
-    reviews = [r for r in rows if is_review(r)]
-    review = reviews[-1] if reviews else None
-    n = pr.number
-    if why := loosening(pr, rows):
-        missing: list[str] = []
-        if not (reviewed and review and review.get("gates") == "loosens" and review.get("evidence")):
-            missing.append(
-                f"a review stamp for its current head that carries the reviewer's evidence - `pr-state.py reviewed {n}"
-                f' --loosens-gate --evidence "<the replay or test that shows what it now allows, and what it showed>"`'
-            )
-        signs = [r for r in rows if r.get("kind") == "countersign"]
-        signed, moved = covers(signs[-1], pr) if signs else (False, "")
-        if not signed:
-            missing.append(
-                f"a countersign for that patch, from another session after a review of its own there - `pr-state.py "
-                f"countersign {n}`" + (f" ({moved})" if moved else "")
-            )
-        if missing:
-            return f"{pr.repo}#{n} loosens a gate ({why}), and one review does not merge that. Missing: " + "; ".join(
-                missing
-            )
+def gate_hold(pr: Pr) -> str | None:
+    """Why a merge of PR `pr` must wait on its gate evidence, else None. A PR labelled `loosens-gate` merges only
+    when its body carries a `## Loosens a gate` section naming the replay or test run that shows what the
+    loosening now allows. Read from the same `gh pr view` answer as the head: no call of its own."""
+    if GATE_LABEL not in pr.labels:
         return None
-    if reviewed and review is not None and review.get("gates") in DECLARED:
+    section = evidence_section(pr.body)
+    if section and len(section) >= 20 and EVIDENCE.search(section):
         return None
-    if not gated(pr.repo):
-        return None
-    patch = patch_of(pr)
-    if patch is None:
-        NOTES.append(f"{pr.repo}#{n} was not checked for gate surfaces - its diff could not be read")
-        return None
-    if not patch.hits:
-        return None
+    found = "its `## Loosens a gate` section names no replay or test" if section is not None else "its body has none"
     return (
-        f"{pr.repo}#{n} touches gate surfaces ({'; '.join(patch.hits[:8])}), and no review stamp for its current "
-        f"patch says whether it loosens one. The reviewer answers, and the stamp records it: `pr-state.py reviewed "
-        f'{n} --keeps-gates`, or `--loosens-gate --evidence "<the replay or test that shows what it now allows>"` - '
-        f"then a countersign from another session"
+        f"{pr.repo}#{pr.number} carries the `{GATE_LABEL}` label, so its body must say what the loosening now "
+        f"allows and how that was shown - a `## Loosens a gate` section naming the replay or test that was run and "
+        f"what it showed (`python scripts/replay-*.py ...`, a test label). Now {found}: `gh pr edit {pr.number} "
+        f"-R {pr.repo} --body-file <file>`"
     )
 
 
@@ -651,74 +610,27 @@ def git(cwd: Path, *args: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def checked_out(number: str, repo: str | None, cwd: Path) -> tuple[Pr | None, int, str]:
-    """PR `number`, open, with this checkout at its head and no tracked file changed - else (None, code, why)."""
+def stamp(number: str, repo: str | None, tests: str, cwd: Path) -> tuple[int, str]:
+    """Record PR `number` as reviewed at its head and patch. (exit code, message)."""
     pr = view(number, repo, str(cwd))
     if pr is None:
-        return None, 1, f"pr-state: gh cannot read PR {number} (wrong account active, or no such PR) - nothing recorded"
+        return 1, f"pr-state: gh cannot read PR {number} (wrong account active, or no such PR) - nothing recorded"
     if pr.state != "OPEN":
-        return None, 2, f"pr-state: {pr.repo}#{pr.number} is {pr.state}, not open - nothing recorded"
+        return 2, f"pr-state: {pr.repo}#{pr.number} is {pr.state}, not open - nothing recorded"
     local = git(cwd, "rev-parse", "HEAD")
     if local is None:
-        return None, 1, f"pr-state: {cwd} is not a git checkout - run this in the PR branch's worktree"
+        return 1, f"pr-state: {cwd} is not a git checkout - run this in the PR branch's worktree"
     if local.lower() != pr.head:
-        return (
-            None,
-            2,
-            (
-                f"pr-state: the local HEAD {local[:9]} is not the PR's head {pr.head[:9]} - push the reviewed commits "
-                f"(or pull the PR's), and run this in the worktree of `{pr.branch}`"
-            ),
+        return 2, (
+            f"pr-state: the local HEAD {local[:9]} is not the PR's head {pr.head[:9]} - push the reviewed commits "
+            f"(or pull the PR's), and run this in the worktree of `{pr.branch}`"
         )
     if git(cwd, "status", "--porcelain", "--untracked-files=no") != "":
-        return None, 2, "pr-state: tracked files are changed here - the stamp would not name what was reviewed"
-    return pr, 0, ""
-
-
-def append(row: dict[str, Any]) -> str | None:
-    """Write one stamp line; the error, else None."""
-    path = records_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(row, separators=(",", ":")) + "\n")
-    except OSError as exc:
-        return f"pr-state: cannot write {path} ({exc})"
-    return None
-
-
-def stamp(number: str, repo: str | None, tests: str, cwd: Path, gates: str = "", evidence: str = "") -> tuple[int, str]:
-    """Record PR `number` as reviewed at its head and patch. `gates` is the reviewer's answer: "keeps",
-    "loosens" or "" (none given). (exit code, message)."""
-    pr, code, why = checked_out(number, repo, cwd)
-    if pr is None:
-        return code, why
-    rows = rows_of(pr)
-    name = f"{pr.repo}#{pr.number}"
-    if gates != "loosens" and (said := loosening(pr, rows)):
-        return 2, (
-            f"pr-state: {name} loosens a gate ({said}) - once said, a later review does not take it back. Stamp it "
-            f'with `--loosens-gate --evidence "<the replay or test that shows what it now allows>"`; nothing recorded'
-        )
-    evidence = " ".join(evidence.split())
-    if gates == "loosens" and not (len(evidence) >= 20 and EVIDENCE.search(evidence)):
-        return 2, (
-            f"pr-state: a stamp that loosens a gate carries the reviewer's evidence: `--evidence \"<the replay or test "
-            f'run that shows what {name} now allows, and what it showed>"` - it names a replay or a test; nothing '
-            f"recorded"
-        )
+        return 2, "pr-state: tracked files are changed here - the stamp would not name what was reviewed"
     patch = patch_of(pr)
     notes = drain_notes()
-    if patch is not None and patch.hits and not gates:
-        return 2, (
-            f"pr-state: {name} touches gate surfaces - {'; '.join(patch.hits)}. Say whether it loosens one, as the "
-            f'review found: `--keeps-gates`, or `--loosens-gate --evidence "<the replay or test that shows what it '
-            f'now allows>"` (a loosening then needs a countersign from another session); nothing recorded'
-        )
-    declared = gates or ("none" if patch is not None else "unread")
     row: dict[str, Any] = {
         "v": "2",
-        "kind": "review",
         "repo": pr.repo,
         "pr": pr.number,
         "sha": pr.head,
@@ -727,77 +639,40 @@ def stamp(number: str, repo: str | None, tests: str, cwd: Path, gates: str = "",
         "branch": pr.branch,
         "base": pr.base,
         "tests": tests,
-        "gates": declared,
         "hits": list(patch.hits) if patch else [],
-        "evidence": evidence,
         "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%MZ"),
     }
-    if error := append(row):
-        return 1, error
-    text = f"recorded: {name} reviewed at {pr.head[:9]} ({pr.branch} -> {pr.base}, {tests} tests)"
+    path = records_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, separators=(",", ":")) + "\n")
+    except OSError as exc:
+        return 1, f"pr-state: cannot write {path} ({exc})"
+    text = f"recorded: {pr.repo}#{pr.number} reviewed at {pr.head[:9]} ({pr.branch} -> {pr.base}, {tests} tests)"
     if patch is None:
         text += "; no patch-id (" + ("; ".join(notes) or "the diff could not be read") + "): it covers this head only"
     else:
         text += f", patch {patch.id[:9]} over {len(patch.files)} file(s): a rebase that keeps the patch keeps it"
-    if declared == "loosens":
-        text += f". It loosens a gate: the merge also needs `pr-state.py countersign {pr.number}` from another session"
-    elif patch is not None and patch.hits:
-        text += f". Gate surfaces touched, declared kept: {'; '.join(patch.hits)}"
+    if patch is not None and patch.hits and GATE_LABEL not in pr.labels:
+        text += (
+            f"\nnote: this diff touches gate surfaces - {'; '.join(patch.hits)}. If the review found that it lets a "
+            f"gate allow more, label the PR `{GATE_LABEL}` and put the replay or test that shows what it now allows "
+            f"under `## Loosens a gate` in its body: the guard then holds the merge until that section is there"
+        )
     return 0, text
-
-
-def countersign(number: str, repo: str | None, cwd: Path) -> tuple[int, str]:
-    """Countersign a loosening PR's review stamp at its current head. (exit code, message)."""
-    pr, code, why = checked_out(number, repo, cwd)
-    if pr is None:
-        return code, why
-    rows = rows_of(pr)
-    name = f"{pr.repo}#{pr.number}"
-    if loosening(pr, rows) is None:
-        return 2, (
-            f"pr-state: {name} is not marked as loosening a gate (no `--loosens-gate` stamp, no `{GATE_LABEL}` label) "
-            f"- nothing to countersign; nothing recorded"
-        )
-    reviews = [r for r in rows if is_review(r)]
-    review = reviews[-1] if reviews else None
-    if review is None or review.get("gates") != "loosens" or not review.get("evidence"):
-        return 2, (
-            f"pr-state: {name} has no review stamp that loosens a gate with the reviewer's evidence - its reviewer "
-            f'stamps `reviewed {pr.number} --loosens-gate --evidence "..."` first; nothing recorded'
-        )
-    ok, moved = covers(review, pr)
-    if not ok:
-        return 2, f"pr-state: the review stamp does not cover {name} as it is now ({moved}); nothing recorded"
-    patch = patch_of(pr)
-    row: dict[str, Any] = {
-        "v": "2",
-        "kind": "countersign",
-        "repo": pr.repo,
-        "pr": pr.number,
-        "sha": pr.head,
-        "patch": patch.id if patch else "",
-        "files": patch.files if patch else {},
-        "branch": pr.branch,
-        "base": pr.base,
-        "evidence": review["evidence"],
-        "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%MZ"),
-    }
-    if error := append(row):
-        return 1, error
-    return 0, f"recorded: {name} countersigned at {pr.head[:9]} - the loosening, with evidence: {review['evidence']}"
 
 
 def status(number: str, repo: str | None, cwd: Path) -> tuple[int, str]:
     pr = view(number, repo, str(cwd))
     if pr is None:
         return 1, f"pr-state: gh cannot read PR {number}"
-    ok, review = review_status(pr)
+    _, review = review_status(pr)
     base = stale_base(pr, str(cwd)) if pr.state == "OPEN" else None
-    gates = gate_hold(pr, ok) if pr.state == "OPEN" else None
     lines = [
         f"{pr.repo}#{pr.number} {pr.state}  {pr.branch} -> {pr.base}  head {pr.head[:9]}",
         f"review: {review}",
-        f"gates:  {gates or 'ok'}",
+        f"gates:  {gate_hold(pr) or 'ok'}",
         f"base:   {base or 'ok'}",
         *(f"note:   {note}" for note in drain_notes()),
     ]
@@ -812,8 +687,7 @@ def show(repo: str | None, limit: int) -> str:
         return "no reviews recorded"
     return "\n".join(
         f"{r.get('at', '?'):17}  {r['repo']}#{r['pr']:<5} {r['sha'][:9]}  {r.get('branch', '?')} -> "
-        f"{r.get('base', '?')}  tests: {r.get('tests', '?')}  patch: {str(r.get('patch') or '-')[:9]}  "
-        f"gates: {r.get('gates', '?')}"
+        f"{r.get('base', '?')}  tests: {r.get('tests', '?')}  patch: {str(r.get('patch') or '-')[:9]}"
         for r in rows[:limit]
     )
 
@@ -821,16 +695,12 @@ def show(repo: str | None, limit: int) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Record and read pull-request review stamps.")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("reviewed", "countersign", "status"):
+    for name in ("reviewed", "status"):
         p = sub.add_parser(name)
         p.add_argument("number")
         p.add_argument("-R", "--repo")
         if name == "reviewed":
             p.add_argument("--tests", choices=TIERS, default="none")
-            said = p.add_mutually_exclusive_group()
-            said.add_argument("--keeps-gates", dest="gates", action="store_const", const="keeps", default="")
-            said.add_argument("--loosens-gate", dest="gates", action="store_const", const="loosens")
-            p.add_argument("--evidence", default="")
     p = sub.add_parser("show")
     p.add_argument("-R", "--repo")
     p.add_argument("--limit", type=int, default=30)
@@ -844,11 +714,7 @@ def main(argv: list[str] | None = None) -> int:
     if not number.isdigit():
         ap.error(f"not a PR number: {args.number}")
     if args.cmd == "reviewed":
-        if args.evidence and args.gates != "loosens":
-            ap.error("--evidence goes with --loosens-gate")
-        code, text = stamp(number, args.repo, args.tests, Path.cwd(), args.gates, args.evidence)
-    elif args.cmd == "countersign":
-        code, text = countersign(number, args.repo, Path.cwd())
+        code, text = stamp(number, args.repo, args.tests, Path.cwd())
     else:
         code, text = status(number, args.repo, Path.cwd())
     print(text, file=sys.stdout if code == 0 else sys.stderr)
