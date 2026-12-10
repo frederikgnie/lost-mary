@@ -17,11 +17,11 @@ thinking blocks non-empty, 667 characters in all), so a reason that never reache
 
 Measured 2026-12-10 (at dd0eec8) on three real lead sessions (6.4, 13.5 and 5.8 MB), against 203 decisions
 labelled blind by read-only agents from a condensed dump: the full trail (the default) holds 195 of them (96%)
-within three transcript lines, at 46, 134 and 43 kB - about 1% of the transcript. Later fixes only add items
-(bounces stored as meta records, every call in a chain), so coverage can only hold or rise; the sizes and the 39%
-are of dd0eec8. The labellers found the reason stated in visible text for 170 of 203. `--glance` keeps prompts,
-calls and tagged words (Assumption:, the closing line, "instead of", "dropping"...) and drops untagged words:
-97 of 203 (48%), and 39% of its items sit at a decision.
+within three transcript lines, at 46, 134 and 43 kB - about 1% of the transcript. The labellers found the reason
+stated in visible text for 170 of 203. `--glance` keeps prompts, calls and tagged words (Assumption:, the closing
+line, "instead of", "dropping"...) and drops untagged words: 97 of 203 (48%), and 39% of its items sit at a
+decision. The later parsing fixes (bounces stored as meta records, every call in a chain, the shell scanner) were
+not re-measured.
 The transcripts are private, so the labels and the scoring are not in this repository.
 A hand-written log was built and dropped the same day: it cost one tool call per row, its audit had false passes
 a review found in an afternoon, and on the session that wrote it the trail held 6 of its 9 rows anyway.
@@ -110,16 +110,8 @@ ANSWERED_TOOLS = frozenset({"AskUserQuestion", "ExitPlanMode"})  # their result 
 # A call the user refused, or cancelled with no reason: the marker opens the result (a test run that prints it is
 # not a refusal); any reason follows "the user said:". Tool and classifier denials are not the user's words.
 REFUSED = ("The user doesn't want to proceed", "The user doesn't want to take this action right now")
-# What scrub() blanks, in one left-to-right pass so whichever opens first wins: a `<<EOF` inside a comment or a
-# quote opens no heredoc, a `#` inside quotes stays text, an apostrophe inside a comment or a heredoc body opens no
-# quote. A heredoc's or here-string's opener is kept; PowerShell has no backslash escape.
-HEREDOC_BODY = r"""(?P<hd_open><<-?\s*['"]?(?P<tag>\w+)['"]?[^\n]*\n)(?P<hd_body>.*?)(?=\n\s*(?P=tag)\b|\Z)"""
-HERE_STRING = r"""(?P<hs_open>@['"])(?P<hs_body>.*?)(?=['"]@|\Z)"""
-COMMENT = r"""<\#.*?\#>|(?<![^\s;&|(])\#[^\n]*"""
-QUOTED = re.compile(r""""(?:[^"\\]|\\.)*"|'[^']*'|""" + COMMENT, re.DOTALL)
-QUOTED_PS = re.compile(r""""[^"]*"|'[^']*'|""" + COMMENT, re.DOTALL)
-BLANKED = re.compile(f"{HEREDOC_BODY}|{HERE_STRING}|{QUOTED.pattern}", re.DOTALL)
-BLANKED_PS = re.compile(f"{HEREDOC_BODY}|{HERE_STRING}|{QUOTED_PS.pattern}", re.DOTALL)
+# A heredoc opener; `<<<` is a here-string of bash and opens nothing.
+HEREDOC_OPEN = re.compile(r"""<<(?!<)-?\s*(['"]?)(\w+)\1""")
 SEPARATOR = re.compile(r"&&|\|\||[;|\n]")
 KIND_RANK = {"close": 0, "assumption": 1, "done-means": 2, "override": 3, "drop": 4, "decision": 5}
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL | re.IGNORECASE)
@@ -201,26 +193,124 @@ def prompt_text(record: dict[str, Any]) -> str:
 
 
 def scrub(command: str, powershell: bool = False) -> str:
-    """The command with heredoc bodies, here-strings and quoted text blanked to spaces, same length: a commit
-    message or an echo that names `gh pr create` is not a call of it."""
-    quoted = QUOTED_PS if powershell else QUOTED
-
-    def one(match: re.Match[str]) -> str:
-        if match.group("hd_open") is not None:  # the opener's own line can quote too; its body is all blank
-            opener = quoted.sub(lambda q: unquote(q.group(0)), match.group("hd_open"))
-            return opener + " " * len(match.group("hd_body"))
-        if match.group("hs_open") is not None:
-            return match.group("hs_open") + " " * len(match.group("hs_body"))
-        return unquote(match.group(0))
-
-    return (BLANKED_PS if powershell else BLANKED).sub(one, command)
+    """The command with quoted text, heredoc and here-string bodies and comments blanked to spaces, same length: a
+    commit message or an echo that names `gh pr create` is not a call of it."""
+    return Scrubber(command, powershell).run()
 
 
-def unquote(text: str) -> str:
-    """A comment blanked whole; a quoted string blanked inside its quotes."""
-    if text.startswith(("#", "<#")) or len(text) < 2:
-        return " " * len(text)
-    return text[0] + " " * (len(text) - 2) + text[-1]
+class Scrubber:
+    """One left-to-right read, the way the shell reads it, so whichever construct opens first wins: a `<<EOF` in a
+    comment or a quote opens no heredoc, an apostrophe in a comment or a heredoc body opens no quote, and a
+    `"$(cat <<'EOF' ...)"` keeps its body's quotes inside the substitution. A heredoc's body starts after the line
+    that opened it. PowerShell escapes with a backtick, bash with a backslash; `<# #>` and `@" "@` are PowerShell's.
+    An unclosed quote is left as written."""
+
+    def __init__(self, command: str, powershell: bool) -> None:
+        self.text = command
+        self.out = list(command)
+        self.powershell = powershell
+        self.escape = "`" if powershell else "\\"
+        self.pending: list[str] = []  # heredoc tags whose bodies start at the next newline
+
+    def run(self) -> str:
+        self.normal(0, closer=None)
+        return "".join(self.out)
+
+    def blank(self, a: int, b: int) -> None:
+        self.out[a:b] = [" "] * (b - a)
+
+    def bodies(self, newline: int) -> int:
+        """Blank the pending heredoc bodies after the newline at `newline`; the index after the last terminator."""
+        at = newline
+        for tag in self.pending:
+            start = line = at + 1
+            while True:
+                end = self.text.find("\n", line)
+                end = len(self.text) if end < 0 else end
+                if self.text[line:end].strip() == tag or end == len(self.text):
+                    self.blank(start, line if self.text[line:end].strip() == tag else end)
+                    at = end
+                    break
+                line = end + 1
+            if at >= len(self.text):
+                break
+        self.pending.clear()
+        return at
+
+    def normal(self, i: int, closer: str | None) -> int:
+        """Read commands from `i`; inside `$(` stop at its `)`. The index after what was read, or -1 if unclosed."""
+        text, n, depth = self.text, len(self.text), 0
+        while i < n:
+            c = text[i]
+            if c == "\n" and self.pending:
+                i = self.bodies(i)
+                continue
+            if c == self.escape:
+                i += 2
+            elif c == "'":
+                end = text.find("'", i + 1)
+                if end < 0:
+                    i += 1
+                    continue
+                self.blank(i + 1, end)
+                i = end + 1
+            elif c == '"':
+                end = self.double(i + 1)
+                if end < 0:
+                    i += 1
+                    continue
+                self.blank(i + 1, end)
+                i = end + 1
+            elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+                end = text.find("\n", i)
+                end = n if end < 0 else end
+                self.blank(i, end)
+                i = end
+            elif self.powershell and text.startswith("<#", i):
+                end = text.find("#>", i + 2)
+                end = n if end < 0 else end + 2
+                self.blank(i, end)
+                i = end
+            elif self.powershell and c == "@" and text[i + 1 : i + 2] in ("'", '"') and i + 1 < n:
+                end = text.find(text[i + 1] + "@", i + 2)
+                end = n if end < 0 else end
+                self.blank(i + 2, end)
+                i = end + 2
+            elif c == "<" and text[i - 1 : i] != "<" and (opener := HEREDOC_OPEN.match(text, i)):
+                self.pending.append(opener.group(2))
+                i = opener.end()
+            elif closer and c == "(":
+                depth += 1
+                i += 1
+            elif closer and c == ")":
+                if depth == 0:
+                    return i + 1
+                depth -= 1
+                i += 1
+            else:
+                i += 1
+        return -1 if closer else n
+
+    def double(self, i: int) -> int:
+        """From inside a double quote: the index of its closing quote, or -1. A `$(...)` inside it is read as
+        commands, so a quote in a heredoc inside `"$(cat <<'EOF' ...)"` does not close it."""
+        text, n = self.text, len(self.text)
+        while i < n:
+            c = text[i]
+            if c == "\n" and self.pending:
+                i = self.bodies(i)
+            elif c == self.escape:
+                i += 2
+            elif c == '"':
+                return i
+            elif text.startswith("$(", i):
+                end = self.normal(i + 2, closer=")")
+                if end < 0:
+                    return -1
+                i = end
+            else:
+                i += 1
+        return -1
 
 
 def commit_subject(command: str, scrubbed: str, start: int) -> str:
@@ -230,12 +320,16 @@ def commit_subject(command: str, scrubbed: str, start: int) -> str:
     """
     stop = SEPARATOR.search(scrubbed, start)
     end = stop.start() if stop else len(command)
-    match = COMMIT_M.search(command, start)
-    flag = match.start() + len(match.group(0)) - len(match.group(0).lstrip()) if match else 0
-    if match and match.start() < end and scrubbed[flag] == command[flag]:  # not a blanked comment or quote
+    for match in COMMIT_M.finditer(command, start):
+        if match.start() >= end:
+            break
+        flag = match.start() + len(match.group(0)) - len(match.group(0).lstrip())
+        if scrubbed[flag] != command[flag]:  # an -m inside a blanked comment or quote is no flag
+            continue
         value = next((g for g in match.groups() if g is not None), "")
         if value and not value.startswith("$("):
             return value.splitlines()[0] if value.strip() else "commit"
+        break
     heredoc = HEREDOC.search(command, start)
     if heredoc and heredoc.start() < end:  # `-F - <<EOF` and `-m "$(cat <<EOF` both open inside the segment
         return heredoc.group(1) if heredoc.group(1).strip() else "commit"

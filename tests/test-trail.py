@@ -212,6 +212,24 @@ script: list[tuple[str, dict[str, Any] | str]] = [
         "apostrophe-in-heredoc",
         bash("cat > n.md <<'EOF'\nthe reviewer's note\nEOF\ngit commit -m 'After apostrophe body'"),
     ),
+    (
+        "herestring-then-pr",
+        said(
+            tool(
+                "PowerShell", command='git commit -m @"\nHS subject\n"@\ngit push\ngh pr create --title "T" --body "B"'
+            )
+        ),
+    ),
+    (
+        "cat-quote-then-pr",
+        bash(
+            'git commit -m "$(cat <<\'EOF\'\nRename the "don\'t-ask" hook\nEOF\n)" && '
+            'gh pr create --title "T" --body "$(cat <<\'EOF\'\nB\nEOF\n)"'
+        ),
+    ),
+    ("trailer-m", bash('git commit --trailer "note: use -m x" -m "Trailer subject"')),
+    ("bash-herestring", bash("grep x <<< 'gh pr create' && git commit -m 'After bash here-string'")),
+    ("nested-subst", bash('echo "$(git log --format="%s" -1)" && gh pr merge 7 --squash')),
     ("truncated", '{"type":"user","message":{"content":"cut'),
     ("not-a-dict", "[1, 2]"),
     ("a-string", '"x"'),
@@ -468,6 +486,30 @@ try:
         [at.get(lines[n], {}).get("what") for n in ("heredoc-in-comment", "heredoc-in-quote", "apostrophe-in-heredoc")]
         == ["After heredoc comment", "After heredoc quote", "After apostrophe body"],
         [at.get(lines[n]) for n in ("heredoc-in-comment", "heredoc-in-quote", "apostrophe-in-heredoc")],
+    )
+    check(
+        "a here-string commit then a PR: both kept",
+        kinds_at("herestring-then-pr") == ["commit", "pr"]
+        and [i["what"] for i in items if i["line"] == lines["herestring-then-pr"]][0] == "HS subject",
+        [i for i in items if i["line"] == lines["herestring-then-pr"]],
+    )
+    check(
+        "a quoted phrase with an apostrophe in a $(cat <<EOF) body hides no later PR",
+        kinds_at("cat-quote-then-pr") == ["commit", "pr"]
+        and [i["what"] for i in items if i["line"] == lines["cat-quote-then-pr"]][0] == 'Rename the "don\'t-ask" hook',
+        [i for i in items if i["line"] == lines["cat-quote-then-pr"]],
+    )
+    check(
+        "an -m inside a quoted trailer is skipped for the real -m",
+        at.get(lines["trailer-m"], {}).get("what") == "Trailer subject",
+        at.get(lines["trailer-m"]),
+    )
+    check(
+        "bash <<< opens no heredoc; quotes nested in $(...) inside quotes pair up",
+        at.get(lines["bash-herestring"], {}).get("what") == "After bash here-string"
+        and kinds_at("bash-herestring") == ["commit"]
+        and kinds_at("nested-subst") == ["pr"],
+        ([i for i in items if i["line"] == lines["bash-herestring"]], at.get(lines["nested-subst"])),
     )
     check(
         "malformed records are skipped and the run goes on",
