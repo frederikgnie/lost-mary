@@ -11,29 +11,31 @@ Lauren Tan's pstack (an agent with nothing new past its recorded stuck-after run
 her pause-safely note, as two hook entry points of one script.
 
 stop (Stop hook, the lead)
-    When the turn leaves work in flight - its final message carries an `IN FLIGHT:` line, or the
-    payload's `background_tasks` lists a task that has not ended - it writes, per session,
+    When the turn closes on `IN FLIGHT:` (any closing line of its last paragraphs, outside fenced
+    blocks and `>` quotes - an example is not a close) it writes, per session,
       <state>/inflight/<repo>/<session_id>.json   the items, each with what shows it is alive
       <state>/inflight/<repo>/<session_id>.md     the resume note
-    and a turn that leaves nothing in flight removes that session's pair (its work landed or was
-    dropped; the next close says which). An item is a background task (id, type, description, its
+    and a `DONE:` or `BLOCKED:` close removes that session's pair (its work landed or was dropped).
+    A running task with no IN FLIGHT close is no claim (a dev server, a monitor): nothing is recorded.
+    An item is a background task the payload lists running or the line names (id, type, description, its
     output file and subagent transcript) or the IN FLIGHT line itself with the products it names: a
     path (in backticks or with a slash, under the cwd or absolute), a local branch (its tip is
     recorded), `stuck after <n>m|h` (default 30 minutes, `$LOST_MARY_STUCK_AFTER` in minutes).
-    Then it runs the check below over OTHER sessions' records not yet reported to this session and,
-    when one is dead or stalled, says so in `systemMessage` - shown to the user; it never blocks
-    and never continues the turn (Stop `additionalContext` would). A stop with no closing line while
-    tasks still run keeps the last IN FLIGHT close's line, Left / Next, clock and marks; a stop with no
-    closing line and no `background_tasks` list keeps the record as it was. The closing line is the
-    message's LAST one, outside fenced blocks and `>` quotes - an example is not a close.
+    Then it runs the check below over OTHER sessions' records not yet told and, when one is dead or
+    ended, says so in `systemMessage` - shown to the user; it never blocks
+    and never continues the turn (Stop `additionalContext` would). A turn in between with no closing
+    line (a question answered while the work runs) keeps the record, minus the tasks the payload's
+    `background_tasks` now shows ended; once none is left, the record goes. Closing IN FLIGHT again on
+    the same items keeps the record's clock and marks. The Stop also notes whether the session registry
+    lists the session (`owner_listed`): only then can its absence later mean the session ended.
 
 start (SessionStart hook)
-    Prints, into the new session's context, the check over other sessions' records (dead and
-    ended or stalled items only) and the resume notes of sessions that are no longer running or have
-    such an item - each record at most once per session, marked only when something was shown, so a
-    record that is live now still reaches the session when it dies. STALLED work whose session still
-    runs is that session's: the report says to ask it or the user, never to take it over. On `compact`
-    and `clear` the session's own note is printed again, since the context that held it is gone.
+    Prints, into the new session's context, other sessions' DEAD or ENDED tasks with those sessions'
+    resume notes - each record to ONE session in all (and once to the user at a Stop), marked only when
+    something was shown, so a record that is live now is still told when it dies. STALLED is not told:
+    its session may still run, or the wait is quiet by design (`list` shows it). A replay over real
+    transcripts (scripts/replay-inflight.py) is what set both limits. On `resume`, `compact` and `clear`
+    the session's own note is printed again, since the context that held it is gone.
 
 check (both)
     Liveness is judged by side effects, never by status text:
@@ -43,15 +45,15 @@ check (both)
                 output after the record: finished or killed - read the output before redoing it;
       dead      the same with nothing written after the record: background shells and subagents
                 end with their session. "No longer running" means no `~/.claude/sessions/<pid>.json`
-                names it with a live pid - and is believed only when that registry vouches for
-                someone (the calling session at Stop, any live session at SessionStart); a moved or
-                empty registry makes every owner "unknown", and then only the clock below decides;
+                names it with a live pid - believed only when the owner's own Stop found it listed
+                (`owner_listed`; another profile's registry lives elsewhere) and the registry lists
+                someone now; otherwise the owner is "unknown", and only the clock below decides;
       stalled   nothing it watches (output file, subagent transcript, products) changed for longer
                 than its stuck-after time - the newest side effect, or the record time when there
                 is none, is the clock;
       live      anything else - left alone.
-    The status a payload gives a task is used only to decide what to RECORD (a task already
-    `completed` is not in flight), never to judge it alive.
+    The status a payload gives a task, and the transcript's `<task-notification>` for it, decide only
+    what to RECORD (a task that reported back is not in flight), never to judge it alive.
 
 list / dismiss <session|all> (CLI)
     `list` prints every record of the cwd's repository with its verdicts; `dismiss` removes a
@@ -60,7 +62,8 @@ list / dismiss <session|all> (CLI)
 
 The repository is the key, not Claude Code's project directory: a worktree is a project of its own
 there, while a successor session usually starts in the main checkout or another worktree. The key is
-`git rev-parse --git-common-dir` of the cwd, else the transcript's directory name, else the cwd.
+the git common dir of the cwd (read from `.git` files: no git process runs on the Stop path), else the
+transcript's directory name, else the cwd.
 
 Runtime dependencies (capabilities.md): Stop `session_id`, `cwd`, `transcript_path`,
 `last_assistant_message`, `background_tasks` (documented: `id`, `type`, `status`, `description`,
@@ -85,7 +88,6 @@ import importlib.util
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -112,13 +114,13 @@ PR_REF = re.compile(r"\bPR\s*#?(\d+)\b")
 DONE_MEANS = re.compile(r"(?im)^[ \t*#>_-]*done\s+means\b[^\w\n`]*(.+?)\s*$")
 BASH_OUT = re.compile(r"Output is being written to: ([^\n\"]+?\.output)")
 AGENT_OUT = re.compile(r"output_file: ([^\n\"]+?\.output)")
+NOTIFIED = re.compile(r"<task-id>([A-Za-z0-9_-]{1,64})</task-id>")
 ENDED = frozenset({"completed", "complete", "done", "failed", "error", "errored", "killed", "stopped", "cancelled"})
 DEFAULT_BRANCHES = frozenset({"main", "master", "trunk", "develop"})
 MAX_PATHS = 6
 MAX_BRANCHES = 4
 MAX_OUTPUT = 6000  # characters printed at SessionStart; the documented cap is 10,000
 NOTE_CHARS = 1800
-GIT_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
 SLACK = 1.0  # seconds: an mtime this close to the record time is the record's own moment
 
 
@@ -140,20 +142,67 @@ def state_root() -> Path:
     return Path(os.environ.get(STATE_ENV) or Path.home() / ".claude" / "agent-library" / "state") / "inflight"
 
 
-def git(cwd: str | Path, *args: str) -> str | None:
-    try:
-        r = subprocess.run(
-            ["git", "-C", str(cwd), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=GIT_ENV,
-            timeout=3,
-        )
-    except (OSError, subprocess.SubprocessError):
+def git_dirs(cwd: str) -> tuple[Path, Path] | None:
+    """(gitdir, common dir) for a cwd, read from the files git keeps - no git process on a Stop's hot path.
+
+    A main checkout has a `.git` directory (both the same); a linked worktree has a `.git` file naming its
+    gitdir, whose `commondir` file names the shared one.
+    """
+    if not cwd:
         return None
-    return r.stdout.strip() if r.returncode == 0 else None
+    here = Path(os.path.abspath(cwd))
+    for folder in (here, *here.parents):
+        dot = folder / ".git"
+        try:
+            if dot.is_dir():
+                return dot, dot
+            if dot.is_file():
+                text = dot.read_text(encoding="utf-8", errors="replace").strip()
+                if not text.startswith("gitdir:"):
+                    return None
+                gitdir = Path(text[len("gitdir:") :].strip())
+                gitdir = gitdir if gitdir.is_absolute() else folder / gitdir
+                common = gitdir
+                pointer = gitdir / "commondir"
+                if pointer.is_file():
+                    named = Path(pointer.read_text(encoding="utf-8", errors="replace").strip())
+                    common = named if named.is_absolute() else gitdir / named
+                return Path(os.path.normpath(gitdir)), Path(os.path.normpath(common))
+        except OSError:
+            return None
+    return None
+
+
+SHA = re.compile(r"^[0-9a-f]{40,64}$")
+
+
+def read_ref(dirs: tuple[Path, Path], ref: str) -> str | None:
+    """The sha a ref names: its loose file (the worktree's own gitdir first, then the common dir), else packed-refs."""
+    gitdir, common = dirs
+    for base in (gitdir, common):
+        with contextlib.suppress(OSError):
+            value = (base / ref).read_text(encoding="utf-8", errors="replace").strip()
+            if SHA.match(value):
+                return value
+    with contextlib.suppress(OSError):
+        for line in (common / "packed-refs").read_text(encoding="utf-8", errors="replace").splitlines():
+            sha, _, name = line.partition(" ")
+            if name.strip() == ref and SHA.match(sha):
+                return sha
+    return None
+
+
+def head_of(dirs: tuple[Path, Path]) -> tuple[str, str]:
+    """(branch, short sha) of a worktree's HEAD, from its HEAD file; ("", "") when unreadable."""
+    try:
+        head = (dirs[0] / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return "", ""
+    if head.startswith("ref:"):
+        ref = head[4:].strip()
+        sha = read_ref(dirs, ref) or ""
+        return ref.removeprefix("refs/heads/"), sha[:7]
+    return ("(detached)", head[:7]) if SHA.match(head) else ("", "")
 
 
 def slug(text: str) -> str:
@@ -164,12 +213,11 @@ def slug(text: str) -> str:
 
 def repo_of(cwd: str, transcript: str) -> tuple[str, str]:
     """(key, repository root or "") for a cwd: the git common dir's parent, else the transcript directory."""
-    if cwd and Path(cwd).is_dir():
-        common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
-        if common:
-            root = Path(common)
-            root = root.parent if root.name == ".git" else root
-            return slug(str(root)), str(root)
+    dirs = git_dirs(cwd)
+    if dirs is not None:
+        common = dirs[1]
+        root = common.parent if common.name.lower() == ".git" else common
+        return slug(str(root)), str(root)
     if transcript:
         return slug(Path(transcript).parent.name), ""
     return slug(cwd or "unknown"), ""
@@ -191,19 +239,34 @@ def unquoted(text: str) -> str:
     return QUOTE_LINE.sub("", FENCED.sub("", text))
 
 
+CLOSING_PARAGRAPHS = 3  # a close is read from the message's last three paragraphs
+
+
+def closing_matches(text: str) -> tuple[str, list[re.Match[str]]]:
+    """The message outside fences and quotes, and the closing lines in its last CLOSING_PARAGRAPHS paragraphs."""
+    clean = unquoted(text).rstrip()
+    starts = [0, *(m.end() for m in PARAGRAPH_BREAK.finditer(clean))]
+    cut = starts[-CLOSING_PARAGRAPHS] if len(starts) >= CLOSING_PARAGRAPHS else 0
+    return clean, [m for m in CLOSING_LINE.finditer(clean) if m.start() >= cut]
+
+
 def closing_state(text: str) -> str | None:
-    """The state the message closes on - its LAST closing line: DONE, IN FLIGHT or BLOCKED - or None."""
-    matches = list(CLOSING_LINE.finditer(unquoted(text)))
-    return matches[-1].group(1).replace("-", " ") if matches else None
+    """IN FLIGHT when any closing line of the close says so (an `IN FLIGHT:` beside a `BLOCKED:` still leaves
+    work running), else the last closing line's state, else None. Fenced or quoted examples do not count."""
+    _, matches = closing_matches(text)
+    states = [m.group(1).replace("-", " ") for m in matches]
+    if "IN FLIGHT" in states:
+        return "IN FLIGHT"
+    return states[-1] if states else None
 
 
 def in_flight_paragraph(text: str) -> str:
     """The closing IN FLIGHT line and the rest of its paragraph, or "" when the message does not close on one."""
-    clean = unquoted(text)
-    matches = list(CLOSING_LINE.finditer(clean))
-    if not matches or matches[-1].group(1).replace("-", " ") != "IN FLIGHT":
+    clean, matches = closing_matches(text)
+    flight = [m for m in matches if m.group(1).replace("-", " ") == "IN FLIGHT"]
+    if not flight:
         return ""
-    return PARAGRAPH_BREAK.split(clean[matches[-1].start() :], maxsplit=1)[0].strip()
+    return PARAGRAPH_BREAK.split(clean[flight[-1].start() :], maxsplit=1)[0].strip()
 
 
 def resume_lines(text: str) -> dict[str, list[str]]:
@@ -242,43 +305,81 @@ def candidate_paths(text: str, cwd: str) -> list[str]:
 
 def named_branches(text: str, cwd: str) -> dict[str, str]:
     """Local branches the text names, with their tips now; the default branch moves for everyone, so not it."""
-    if not cwd or not Path(cwd).is_dir():
+    dirs = git_dirs(cwd)
+    if dirs is None:
         return {}
-    listing = git(cwd, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads")
-    if not listing:
-        return {}
-    tips = dict(line.split(" ", 1) for line in listing.splitlines() if " " in line)
-    words = set(re.findall(r"[\w./-]+", text.replace("refs/heads/", "")))
+    words = dict.fromkeys(w.strip("./-") for w in re.findall(r"[\w./-]+", text.replace("refs/heads/", "")))
     found: dict[str, str] = {}
-    for name, sha in tips.items():
-        if name in words and name not in DEFAULT_BRANCHES:
+    for name in list(words)[:80]:
+        if not name or name in DEFAULT_BRANCHES or ".." in name:
+            continue
+        sha = read_ref(dirs, f"refs/heads/{name}")
+        if sha:
             found[name] = sha
         if len(found) >= MAX_BRANCHES:
             break
     return found
 
 
-def scan_transcript(transcript: str) -> tuple[dict[str, dict[str, str]], str, str]:
-    """(background launches by id, last PR number, last Done-means line) read from the session transcript."""
+def notified_ids(record: dict[str, Any]) -> set[str]:
+    """Task ids a `<task-notification>` prompt reports ended (observed: the harness's own user record, not a tool
+    result - a tool result that quotes one, a grep over transcripts say, is not a notification)."""
+    if record.get("type") != "user" or "toolUseResult" in record or not isinstance(record.get("message"), dict):
+        return set()
+    content = record["message"].get("content")
+    if isinstance(content, list):
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return set()
+        content = "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
+    if not isinstance(content, str) or not content.lstrip().startswith("<task-notification>"):
+        return set()
+    return set(NOTIFIED.findall(content))
+
+
+def scan_transcript(transcript: str, cache: Path | None = None) -> tuple[dict[str, dict[str, str]], str, str, set[str]]:
+    """(background launches by id, last PR number, last Done-means line, ids whose task notification arrived)
+    read from the session transcript.
+
+    With `cache` (`<session>.scan` beside the record) only the bytes appended since the last Stop are read:
+    a transcript grows to 150 MB, and a full read there took 2.2-2.7 s a Stop (measured 2026-12-10).
+    """
     launches: dict[str, dict[str, str]] = {}
     pr, done_means = "", ""
+    notified: set[str] = set()
+    offset = 0
     path = Path(transcript) if transcript else None
     if path is None or not path.is_file():
-        return launches, pr, done_means
+        return launches, pr, done_means, notified
+    if cache is not None:
+        with contextlib.suppress(OSError, ValueError, RecursionError, TypeError, AttributeError):
+            saved = json.loads(cache.read_text(encoding="utf-8"))
+            if saved.get("transcript") == transcript and 0 <= int(saved["offset"]) <= path.stat().st_size:
+                launches = {str(k): {**v} for k, v in saved["launches"].items()}
+                pr, done_means = str(saved["pr"]), str(saved["done_means"])
+                notified = {str(i) for i in saved["notified"]}
+                offset = int(saved["offset"])
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as handle:
-            for line in handle:
+        with path.open("rb") as handle:
+            handle.seek(offset)
+            for raw in handle:
+                if not raw.endswith(b"\n"):
+                    break  # a record still being written: read it next time
+                offset += len(raw)
+                line = raw.decode("utf-8", errors="replace")
                 if "/pull/" in line:
                     urls = PR_URL.findall(line)
                     if urls:
                         pr = urls[-1]
                 framed = "one means" in line and '"assistant"' in line
-                if not framed and "backgroundTaskId" not in line and '"isAsync"' not in line:
+                told = "<task-notification>" in line
+                if not framed and not told and "backgroundTaskId" not in line and '"isAsync"' not in line:
                     continue
                 try:
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if told and isinstance(record, dict):
+                    notified |= notified_ids(record)
                 if framed and isinstance(record, dict) and isinstance(record.get("message"), dict):
                     content = record["message"].get("content")
                     blocks = content if isinstance(content, list) else []
@@ -306,7 +407,18 @@ def scan_transcript(transcript: str) -> tuple[dict[str, dict[str, str]], str, st
                     }
     except OSError as exc:
         notice(f"cannot read {transcript} ({exc})")
-    return launches, pr, done_means
+    if cache is not None:
+        state = {
+            "transcript": transcript,
+            "offset": offset,
+            "launches": launches,
+            "pr": pr,
+            "done_means": done_means,
+            "notified": sorted(notified),
+        }
+        with contextlib.suppress(OSError):
+            write_atomic(cache, json.dumps(state))
+    return launches, pr, done_means, notified
 
 
 def watch_files(task_id: str, session_id: str, transcript: str, known: str, kind: str) -> list[str]:
@@ -349,7 +461,7 @@ def last_assistant_text(transcript: str) -> str:
     return last
 
 
-def build_record(payload: dict[str, Any], message: str, now: float) -> dict[str, Any] | None:
+def build_record(payload: dict[str, Any], message: str, now: float, cache: Path | None = None) -> dict[str, Any] | None:
     """The in-flight record this stop leaves, or None when nothing is in flight."""
     session = str(payload.get("session_id") or "")
     cwd = str(payload.get("cwd") or "")
@@ -360,10 +472,12 @@ def build_record(payload: dict[str, Any], message: str, now: float) -> dict[str,
         for t in payload.get("background_tasks") or []
         if isinstance(t, dict) and isinstance(t.get("id"), str) and str(t.get("status", "")).lower() not in ENDED
     ]
-    if not paragraph and not tasks:
-        return None
+    if not paragraph:
+        return None  # only an IN FLIGHT close is recorded: a dev server or a monitor left running is no claim
     resume = resume_lines(message)
-    launches, pr_url, done_means = scan_transcript(transcript)
+    launches, pr_url, done_means, notified = scan_transcript(transcript, cache)
+    launches = {i: launch for i, launch in launches.items() if i not in notified}  # reported back: not in flight
+    tasks = [t for t in tasks if t["id"] not in notified]
     product_text = "\n".join([paragraph, *resume.get("Running", [])])
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -377,6 +491,7 @@ def build_record(payload: dict[str, Any], message: str, now: float) -> dict[str,
                 "kind": str(task.get("type") or launch.get("kind") or "task"),
                 "label": str(task.get("description") or launch.get("description") or task.get("command") or "")[:200],
                 "session_bound": True,
+                "from_payload": True,
                 "watch": watch_files(
                     task_id, session, transcript, launch.get("output", ""), str(task.get("type") or "")
                 ),
@@ -417,8 +532,8 @@ def build_record(payload: dict[str, Any], message: str, now: float) -> dict[str,
         )
     stated = PR_REF.findall("\n".join([paragraph, *resume.get("PR", [])]))
     pr = stated[-1] if stated else pr_url
-    branch = git(cwd, "rev-parse", "--abbrev-ref", "HEAD") if cwd and Path(cwd).is_dir() else None
-    head = git(cwd, "rev-parse", "--short", "HEAD") if branch else None
+    dirs = git_dirs(cwd)
+    branch, head = head_of(dirs) if dirs is not None else ("", "")
     return {
         "v": 1,
         "session_id": session,
@@ -500,13 +615,13 @@ def load_sessions_module() -> ModuleType | None:
         return None
 
 
-def running_sessions(me: str = "", require_me: bool = False) -> set[str] | None:
-    """Ids of running sessions, or None when the registry cannot vouch for anyone.
+def running_sessions() -> set[str] | None:
+    """Ids of running sessions, or None when the registry lists none (moved, empty or unreadable).
 
     The registry (~/.claude/sessions, observed, not documented) is read in the risky direction here - a
-    session missing from it reads as ended - so it counts as known only when it lists the calling
-    session, or at least one live session at all. A moved, empty or unreadable registry means
-    "unknown": no item is judged dead, the stuck-after clock alone decides.
+    session missing from it reads as ended - so a record is judged by it only when its owner's own Stop
+    found the owner listed (`owner_listed`): a session of another profile, whose registry lives elsewhere,
+    is never read as dead.
     """
     module = load_sessions_module()
     if module is None:
@@ -517,9 +632,7 @@ def running_sessions(me: str = "", require_me: bool = False) -> set[str] | None:
         notice(f"cannot read the session registry ({exc})")
         return None
     ids = set(ids)
-    if not ids or (require_me and me not in ids):
-        return None  # a Stop's own session runs; a registry that does not list it is not the one in use
-    return ids
+    return ids or None
 
 
 def skip_path(path: str) -> bool:
@@ -548,16 +661,6 @@ def newest_mtime(path: Path, budget: int = 2000) -> float:
     return newest
 
 
-BRANCH_TIPS: dict[str, dict[str, str]] = {}  # git dir -> branch -> tip, one for-each-ref per run
-
-
-def branch_tip(git_dir: str, name: str) -> str | None:
-    if git_dir not in BRANCH_TIPS:
-        listing = git(git_dir, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads") or ""
-        BRANCH_TIPS[git_dir] = dict(line.split(" ", 1) for line in listing.splitlines() if " " in line)
-    return BRANCH_TIPS[git_dir].get(name)
-
-
 def judge(record: dict[str, Any], item: dict[str, Any], now: float, running: set[str] | None) -> tuple[str, str]:
     """(verdict, reason) for one item - from side effects only.
 
@@ -573,9 +676,9 @@ def judge(record: dict[str, Any], item: dict[str, Any], now: float, running: set
     for path, moved in path_times.items():
         if moved > since + SLACK:
             return "produced", f"{path} changed {ago(now - moved)} ago"
-    git_dir = cwd if cwd and Path(cwd).is_dir() else record.get("repo", "")
+    dirs = git_dirs(cwd if cwd and Path(cwd).is_dir() else record.get("repo", ""))
     for name, sha in (item.get("branches") or {}).items():
-        tip = branch_tip(git_dir, name) if git_dir else None
+        tip = read_ref(dirs, f"refs/heads/{name}") if dirs is not None else None
         if tip and tip != sha:
             return "produced", f"branch {name} moved to {tip[:8]}"
     watch_times = [newest_mtime(Path(p)) for p in item.get("watch", []) if p]
@@ -583,7 +686,8 @@ def judge(record: dict[str, Any], item: dict[str, Any], now: float, running: set
     last = max([since, *times])
     newest_effect = max(times, default=0.0)
     effect = f"last side effect {ago(now - newest_effect)} ago" if newest_effect else "no side effect on record"
-    if item.get("session_bound") and running is not None and record["session_id"] not in running:
+    owner_gone = running is not None and record.get("owner_listed") is True and record["session_id"] not in running
+    if item.get("session_bound") and owner_gone:
         if max(watch_times, default=0.0) > since + SLACK:
             outputs = ", ".join(p for p, t in zip(item.get("watch", []), watch_times, strict=False) if t) or "?"
             return "ended", (
@@ -618,6 +722,10 @@ def load_records(folder: Path, now: float) -> list[tuple[Path, dict[str, Any]]]:
     records: list[tuple[Path, dict[str, Any]]] = []
     if not folder.is_dir():
         return records
+    for scan in folder.glob("*.scan"):  # the transcript-scan caches: kept while the session works, then dropped
+        with contextlib.suppress(OSError):
+            if now - scan.stat().st_mtime > KEEP_DAYS * 86400:
+                scan.unlink()
     for path in folder.glob("*.json"):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -626,7 +734,7 @@ def load_records(folder: Path, now: float) -> list[tuple[Path, dict[str, Any]]]:
         if not valid_record(data):
             continue
         if now - float(data["recorded_at"]) > KEEP_DAYS * 86400:
-            for stale in (path, path.with_suffix(".md")):
+            for stale in (path, path.with_suffix(".md"), path.with_suffix(".scan")):
                 with contextlib.suppress(OSError):
                     stale.unlink()
             continue
@@ -648,19 +756,23 @@ def mark(path: Path, recorded_at: float, field: str, me: str) -> None:
         write_atomic(path, json.dumps(current, indent=1))
 
 
-BAD = ("dead", "ended", "stalled")
+BAD = ("dead", "ended", "stalled")  # what `list` flags
+TOLD = ("dead", "ended")  # what a hook tells: work whose session has ended - STALLED stays in `list`
 
 
 def report(
     folder: Path, me: str, now: float, *, at_stop: bool = False, show_own: bool = False, retell: bool = False
 ) -> tuple[list[str], list[str]]:
-    """(problem lines, resume notes) for this session: records of other sessions it has not been told about.
+    """(problem lines, resume notes) for this session: other sessions' DEAD or ENDED work, told once in all.
 
-    A record is marked told only when something about it was shown - a bad item, or its note (SessionStart
-    only) - so a record that is live now still reaches this session when it dies later. The Stop path keeps
-    its own marks (`stop_told`): whether a Stop `systemMessage` reaches the user is not confirmed, so a Stop
-    report never stops the next SessionStart from telling the model. `retell` ignores the marks: after a
-    compaction or /clear the context that held them is gone.
+    Only work whose session has ended is told (DEAD, ENDED) - a STALLED item belongs to a session that may
+    still run, or to a wait that is quiet by design, and is shown by `list` only. Each record is told to ONE
+    session at its start and once at a Stop (the user, `stop_told`), not to every later session in the
+    repository: the replay over this machine's transcripts (scripts/replay-inflight.py) showed records
+    reaching 30-55 later sessions each in a busy repository. A record is marked only when something was
+    shown, so one live now is still told when it dies. Whether a Stop `systemMessage` reaches the user is
+    not confirmed, so the Stop's mark never silences the SessionStart's. `retell` shows again what was told
+    to this session: after a compaction or /clear the context that held it is gone.
     """
     field = "stop_told" if at_stop else "reported_to"
     problems: list[str] = []
@@ -670,28 +782,26 @@ def report(
     for path, record in load_records(folder, now):
         try:
             own = record["session_id"] == me
-            told = me in (record.get(field) or [])
+            marks = [m for m in record.get(field) or [] if m != record["session_id"]]
+            told = me in marks
             if own and not show_own:
                 continue
-            if told and not retell and not own:
-                continue
+            if not own and (told and not retell or marks and not told):
+                continue  # told here already, or told to another session: once in all
             if not loaded:
-                running, loaded = running_sessions(me, require_me=at_stop), True
-            owner_runs = running is not None and record["session_id"] in running
+                running, loaded = running_sessions(), True
             verdicts = [(item, *judge(record, item, now, running)) for item in record["items"]]
-            bad = [(item, verdict, why) for item, verdict, why in verdicts if verdict in BAD]
+            bad = [(item, verdict, why) for item, verdict, why in verdicts if verdict in TOLD and not own]
             for item, verdict, why in bad:
-                name = "IN FLIGHT line" if item["kind"] == "line" else f"{item['kind']} {item['id']}"
-                label = f' "{item["label"]}"' if item.get("label") and item["kind"] != "line" else ""
-                advice = (
-                    " - its session still runs: ask that session or the user, do not take it over" if owner_runs else ""
-                )
+                label = f' "{item["label"]}"' if item.get("label") else ""
                 where = f"IN FLIGHT at {stamp(record['recorded_at'])}, branch {record.get('branch') or '?'}"
                 owner = record["session_id"][:8]
-                problems.append(f"- {verdict.upper()}: {name}{label} from session {owner} ({where}): {why}{advice}")
+                problems.append(
+                    f"- {verdict.upper()}: {item['kind']} {item['id']}{label} from session {owner} ({where}): {why}"
+                )
             note_path = path.with_suffix(".md")
             noted = False
-            if not at_stop and (bad or not owner_runs or own) and note_path.is_file():
+            if not at_stop and (bad or own) and note_path.is_file():
                 with contextlib.suppress(OSError):
                     text = note_path.read_text(encoding="utf-8")
                     if len(text) > NOTE_CHARS:
@@ -700,7 +810,7 @@ def report(
                     noted = True
             if (bad or noted) and not own and not told:
                 mark(path, record["recorded_at"], field, me)
-        except (KeyError, TypeError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - one bad record must not silence the rest
             notice(f"skipped a malformed record {path.name} ({type(exc).__name__}: {exc})")
     return problems, notes
 
@@ -709,11 +819,12 @@ def render(problems: list[str], notes: list[str], script: str) -> str:
     parts: list[str] = []
     if problems:
         parts.append(
-            "In-flight check (inflight.py): work an earlier session left IN FLIGHT shows no side effects - judged by"
-            " output-file and transcript mtimes, branch tips and whether its session still runs, not by status text."
-            " DEAD or ENDED work belongs to a session that has ended: read its output and its note, redo what is"
-            f" missing, then `python {script} dismiss <session id>`. STALLED work whose session still runs is that"
-            " session's: ask it or the user.\n" + "\n".join(problems)
+            "In-flight check (inflight.py): a session that closed IN FLIGHT has ended, and a background task it"
+            " named never reported back - judged by the session registry, output-file and transcript mtimes and"
+            " the transcript's task notifications, not by status text. ENDED wrote output after the close: read it."
+            " DEAD wrote nothing: redo it if it still matters. Told once, to one session; whoever takes it over runs"
+            f" `python {script} dismiss <session id>`. Tell the user; take it over only if asked.\n"
+            + "\n".join(problems)
         )
     if notes:
         parts.append(
@@ -728,20 +839,31 @@ def session_ok(session: str) -> bool:
     return bool(ID_OK.match(session))
 
 
-def carry_over(record: dict[str, Any], previous: dict[str, Any]) -> dict[str, Any]:
-    """A stop with no IN FLIGHT line, while tasks still run: keep what the last IN FLIGHT close said.
+def prune_ended(record: dict[str, Any], tasks: Any, notified: set[str]) -> bool:
+    """Drop the record's tasks that have ended; True when any was dropped.
 
-    The line, its products, Left / Next / Running, the PR it stated, the stuck-after time, the record time
-    (the stall clock does not restart at every turn) and the marks (sessions told are not told again).
+    Ended: its `<task-notification>` is in the transcript, or the turn's `background_tasks` gives it an ended
+    status, or it came from that list and is no longer on it. A task named on the IN FLIGHT line whose id the
+    list never carried stays until its notification: the list's ids are not verified to be the launch ids.
     """
-    for key in ("line", "left", "next", "running", "stuck_after_min", "recorded_at", "reported_to", "stop_told"):
-        if previous.get(key):
-            record[key] = previous[key]
-    if previous.get("pr_stated"):
-        record["pr"], record["pr_stated"] = previous.get("pr", ""), True
-    ids = {item["id"] for item in record["items"]}
-    record["items"] += [i for i in previous.get("items", []) if isinstance(i, dict) and i.get("id") not in ids]
-    return record
+    listed = (
+        {str(t.get("id")): str(t.get("status", "")).lower() for t in tasks if isinstance(t, dict)}
+        if isinstance(tasks, list)
+        else None
+    )
+    kept = [
+        item
+        for item in record["items"]
+        if item["kind"] == "line"
+        or not (
+            item["id"] in notified
+            or listed is not None
+            and (listed.get(item["id"]) in ENDED or (item.get("from_payload") and item["id"] not in listed))
+        )
+    ]
+    dropped = len(kept) != len(record["items"])
+    record["items"] = kept
+    return dropped
 
 
 def on_stop(payload: dict[str, Any], now: float) -> int:
@@ -764,18 +886,30 @@ def on_stop(payload: dict[str, Any], now: float) -> int:
         loaded = json.loads(own.read_text(encoding="utf-8"))
         previous = loaded if valid_record(loaded) else None
     state = closing_state(message)
-    record = build_record(payload, message, now)
-    if record is not None and state != "IN FLIGHT" and previous is not None:
-        record = carry_over(record, previous)
-    # Nothing in flight: the turn closed on DONE / BLOCKED, or the registry says no task runs. A stop with no
-    # closing line and no task list (registry unreachable, an older version) keeps the last record as it was.
-    keep_previous = record is None and state is None and not isinstance(payload.get("background_tasks"), list)
-    if record is None and not keep_previous:
+    record: dict[str, Any] | None = None
+    changed = True
+    if state == "IN FLIGHT":
+        record = build_record(payload, message, now, own.with_suffix(".scan"))
+        if record is not None:
+            record["repo"] = repo
+            running = running_sessions()
+            record["owner_listed"] = running is not None and session in running
+            if previous is not None and {i["id"] for i in previous["items"]} == {i["id"] for i in record["items"]}:
+                for kept in ("recorded_at", "reported_to", "stop_told"):  # the same work again: clock and marks hold
+                    if kept in previous:
+                        record[kept] = previous[kept]
+    elif state is None and previous is not None:
+        # A turn in between (a question answered while the work runs): the record stands, minus ended tasks.
+        changed = prune_ended(
+            previous, payload.get("background_tasks"), scan_transcript(transcript, own.with_suffix(".scan"))[3]
+        )
+        record = previous if previous["items"] else None
+    # DONE or BLOCKED closes the record; so does a turn in between once every task it named has ended.
+    if record is None:
         for path in (own, own.with_suffix(".md")):
             with contextlib.suppress(OSError):
                 path.unlink()
-    elif record is not None:
-        record["repo"] = repo
+    elif changed:
         write_atomic(own, json.dumps(record, indent=1))
         write_atomic(own.with_suffix(".md"), resume_note(record))
     problems, _ = report(folder, session, now, at_stop=True)
@@ -823,7 +957,7 @@ def cli(argv: list[str], now: float) -> int:
         removed = 0
         for path, record in load_records(folder, now):
             if target == "all" or record["session_id"].startswith(target):
-                for gone in (path, path.with_suffix(".md")):
+                for gone in (path, path.with_suffix(".md"), path.with_suffix(".scan")):
                     with contextlib.suppress(OSError):
                         gone.unlink()
                 removed += 1

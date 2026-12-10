@@ -388,6 +388,12 @@ change drops printed with the words that decided it. Re-run it after
 changing DISCLAIMER_RE, CLAIM_RE or claims_validation(); its first run
 (2026-12-07) caught "the 19:07 accounting check hasn't run yet" passing as a
 disclaimer for an unvalidated edit.
+`python scripts/replay-inflight.py [--since DATE] [--detail]` does the same
+for `inflight.py`: the record lifecycle replayed over the lead transcripts,
+counting the records a session leaves open and what the hook would tell. Re-run
+it after changing what is recorded or told; its first run (2026-12-10) showed
+that telling every later session about every open record would reach 260 of
+338 session starts, and set the rule to DEAD / ENDED tasks, once in all (4).
 
 **Where the tokens go.** `python scripts/usage.py --since 2026-09-15` sums the
 per-message `usage` every transcript under `~/.claude/projects` carries, by

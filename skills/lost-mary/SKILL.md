@@ -161,18 +161,17 @@ finding is fixed, in flight under a named agent or branch, or has a failing
 test committed for it. No agent transcripts. The last line is `DONE:`,
 `IN FLIGHT:` or `BLOCKED:`.
 
-**Leaving work in flight, or pausing** (the user says pause, or the turn
-closes on `IN FLIGHT:`): commit the uncommitted edits as a `wip:` commit on
-the task's branch - never the default branch - and put a `Resume:` block
-before the closing line, one line each: `PR:` (number and branch),
-`Running:` (each task or agent id -> where its output goes: a file, a
-branch, `evals/results/<run>`), `Left:` and `Next:`. Name those ids and
-products on the `IN FLIGHT:` line too, with `stuck after <n>m|h` when a run
-is quiet for longer than 30 minutes. The Stop hook (`inflight.py`) keeps that
-as the session's resume note and a liveness record; a later session sees the
-note, and any item whose session ended or that shows no side effect past its
-stuck-after time, at its start. Taking one over: read the note, redo or
-re-spawn what died, then `inflight.py dismiss <session>`. If the branch is meant to become a pull request, `/pr` opens it
+**Leaving work in flight**: name on the `IN FLIGHT:` line what runs (the
+task or agent id) and what it produces (a file, a branch,
+`evals/results/<run>`), and `stuck after <n>m|h` when a run may be quiet for
+more than 30 minutes. That line is all the Stop hook (`inflight.py`) needs: it
+writes the resume note itself, from the line, the transcript's launches and
+PR, and the branch, and a later session is told once if a task it names died
+with the session (`inflight.py list` shows the rest).
+`Left:` / `Next:` lines in the close are added to the note if present. On a
+pause, commit the edits as `wip:` on the task's branch first. Taking an item
+over: read the note, redo what died, then `inflight.py dismiss <session>`.
+If the branch is meant to become a pull request, `/pr` opens it
 with the account that owns the repository and carries those results into the
 body. Handing a PR to another session to merge: stamp it first and name the
 PR number. Once it merges, leave nothing on the branch: remove the worktree, or

@@ -68,6 +68,7 @@ S_DEAD = "11111111-aaaa-4aaa-8aaa-000000000001"
 S_LIVE = "33333333-cccc-4ccc-8ccc-000000000003"
 S_NEW = "22222222-bbbb-4bbb-8bbb-000000000002"
 S_LATER = "44444444-dddd-4ddd-8ddd-000000000004"
+S_FRESH = "55555555-eeee-4eee-8eee-000000000005"
 BASH_ID = "b0evalrun"
 AGENT_ID = "a1234567890abcdef"
 
@@ -136,7 +137,11 @@ def age(path: Path, seconds: float) -> None:
 
 
 def register(session: str, pid: int) -> None:
-    (SESSIONS / f"{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": session, "cwd": str(REPO)}))
+    (SESSIONS / f"{session[:8]}.json").write_text(json.dumps({"pid": pid, "sessionId": session, "cwd": str(REPO)}))
+
+
+def unregister(session: str) -> None:
+    (SESSIONS / f"{session[:8]}.json").unlink()
 
 
 def transcript_for(session: str, bash_out: Path, agent_out: Path) -> Path:
@@ -251,8 +256,11 @@ payload = {
     "background_tasks": background,
     "session_crons": [],
 }
+register(S_DEAD, os.getppid())  # its Stop finds it in the registry: once it is gone, its absence means ended
 r = hook("stop", payload)
+unregister(S_DEAD)
 rec = record_of(S_DEAD)
+check("the owner's Stop found itself in the registry: owner_listed", rec.get("owner_listed") is True, str(rec)[:300])
 check(
     "stop exits 0 and prints nothing to the user when no other session has a record",
     r.returncode == 0 and not r.stdout,
@@ -295,79 +303,98 @@ check(
     note,
 )
 
-print("inflight.py stop - a turn that leaves nothing in flight removes its record and note")
+print("inflight.py stop - only an IN FLIGHT close records; DONE or BLOCKED removes; a turn in between keeps it")
 other = transcript_for(S_LATER, dead_bash, dead_agent)
-r = hook("stop", {**payload, "session_id": S_LATER, "transcript_path": str(other)})
+later = {**payload, "session_id": S_LATER, "transcript_path": str(other)}
+r = hook("stop", later)
 check("a second session's IN FLIGHT stop is recorded", bool(record_of(S_LATER)), r.stderr)
-r = hook(
-    "stop",
-    {
-        **payload,
-        "session_id": S_LATER,
-        "transcript_path": str(other),
-        "last_assistant_message": "DONE: ran it, 5 passed",
-        "background_tasks": [{"id": "bx", "type": "shell", "status": "completed"}],
-    },
-)
+r = hook("stop", {**later, "last_assistant_message": "DONE: ran it, 5 passed"})
 check(
-    "DONE with no running task: record and note removed",
+    "DONE removes record and note, even while the payload still lists a running task",
     not record_of(S_LATER) and not list(STATE.glob(f"inflight/*/{S_LATER}.md")),
     r.stderr,
 )
-r = hook("stop", {**payload, "session_id": S_LATER, "transcript_path": str(other)})
+r = hook("stop", {**later, "last_assistant_message": "Started it; I will check back."})
+check("a running task with no IN FLIGHT close makes no record (a dev server is no claim)", not record_of(S_LATER))
+hook("stop", later)
 first = record_of(S_LATER)
-r = hook(
-    "stop",
-    {**payload, "session_id": S_LATER, "transcript_path": str(other), "last_assistant_message": "It is 3 o'clock."},
-)
-merged = record_of(S_LATER)
-merged_note = next(STATE.glob(f"inflight/*/{S_LATER}.md")).read_text(encoding="utf-8")
+hook("stop", {**later, "last_assistant_message": "It is 3 o'clock."})
+kept = record_of(S_LATER)
 check(
-    "a turn in between (no closing line, the task still runs) keeps the IN FLIGHT close's line, Left/Next and clock",
-    merged.get("left") == first.get("left")
-    and merged.get("recorded_at") == first.get("recorded_at")
-    and "line" in {i["id"] for i in merged.get("items", [])}
-    and "fix HIGH findings" in merged_note,
-    json.dumps(merged)[:600],
+    "a turn in between (no closing line, the task still runs) leaves the record as it was",
+    kept == first and "fix HIGH findings" in next(STATE.glob(f"inflight/*/{S_LATER}.md")).read_text(encoding="utf-8"),
+    json.dumps(kept)[:400],
 )
-no_list = {k: v for k, v in payload.items() if k != "background_tasks"}
-r = hook("stop", {**no_list, "session_id": S_LATER, "transcript_path": str(other), "last_assistant_message": "ok"})
+no_list = {k: v for k, v in later.items() if k != "background_tasks"}
+hook("stop", {**no_list, "last_assistant_message": "ok"})
+check("  and so does one whose payload has no task list", record_of(S_LATER) == first)
+hook("stop", {**later, "last_assistant_message": "ok", "background_tasks": [{**background[0], "status": "completed"}]})
+pruned = {i["id"] for i in record_of(S_LATER).get("items", [])}
 check(
-    "no closing line and no task list (registry unreachable): the record stays as it was",
-    record_of(S_LATER).get("recorded_at") == first.get("recorded_at"),
-    r.stderr,
+    "a task the list shows ended is dropped; the agent the IN FLIGHT line named and the line stay",
+    BASH_ID not in pruned and AGENT_ID in pruned and "line" in pruned,
+    str(pruned),
+)
+hook("stop", later)
+rewrite(S_LATER, recorded_at=time.time() - 600, reported_to=["x"])
+again = record_of(S_LATER)
+hook("stop", later)
+check(
+    "the same work closed IN FLIGHT again keeps its clock and marks",
+    record_of(S_LATER).get("recorded_at") == again["recorded_at"] and record_of(S_LATER).get("reported_to") == ["x"],
+    json.dumps(record_of(S_LATER))[:300],
 )
 r = hook(
     "stop",
     {
-        **payload,
-        "session_id": S_LATER,
-        "transcript_path": str(other),
+        **later,
         "last_assistant_message": "```\nIN FLIGHT: an example close\n```\n\nDONE: ran it",
         "background_tasks": [],
     },
 )
 check("an IN FLIGHT line inside a fence is an example; the turn closed DONE: record removed", not record_of(S_LATER))
-r = hook(
-    "stop",
-    {**payload, "session_id": S_LATER, "transcript_path": str(other), "last_assistant_message": "Started it."},
-)
-check(
-    "  -> the payload's running task alone makes a record",
-    BASH_ID in {i["id"] for i in record_of(S_LATER).get("items", [])},
-    r.stderr,
-)
 hook(
     "stop",
     {
-        **payload,
-        "session_id": S_LATER,
-        "transcript_path": str(other),
-        "last_assistant_message": "ok",
-        "background_tasks": [],
+        **later,
+        "last_assistant_message": f"IN FLIGHT: eval {BASH_ID} on feat/x.\n\nBLOCKED: the API key is yours to set.",
     },
 )
-check("  -> and the next empty stop clears it", not record_of(S_LATER))
+check("IN FLIGHT beside a BLOCKED: the work still runs, so it is recorded", bool(record_of(S_LATER)))
+hook("stop", {**later, "last_assistant_message": "BLOCKED: the API key is yours to set.", "background_tasks": []})
+check("  and a plain BLOCKED close removes it", not record_of(S_LATER))
+
+
+def note_line(task_id: str, quoted: bool) -> str:
+    text = f"<task-notification>\n<task-id>{task_id}</task-id>\n<status>completed</status>\n</task-notification>"
+    if quoted:  # a tool result that only quotes one (a grep over transcripts) is not a notification
+        content: Any = [{"type": "tool_result", "tool_use_id": "t9", "content": text}]
+        return json.dumps({"type": "user", "message": {"role": "user", "content": content}, "toolUseResult": {}})
+    return json.dumps({"type": "user", "message": {"role": "user", "content": text}})
+
+
+hook("stop", later)
+with other.open("a", encoding="utf-8") as handle:
+    handle.write(note_line(BASH_ID, quoted=True) + "\n")
+hook("stop", {**no_list, "last_assistant_message": "ok"})
+check(
+    "a tool result that quotes a task notification ends nothing",
+    BASH_ID in {i["id"] for i in record_of(S_LATER).get("items", [])},
+)
+with other.open("a", encoding="utf-8") as handle:
+    handle.write(note_line(BASH_ID, quoted=False) + "\n")
+hook("stop", {**no_list, "last_assistant_message": "ok"})
+check(
+    "the transcript's task notification ends the task: a turn in between drops it",
+    BASH_ID not in {i["id"] for i in record_of(S_LATER).get("items", [])} and bool(record_of(S_LATER)),
+)
+hook("stop", later)
+check(
+    "an IN FLIGHT close naming a task that already reported back does not record it",
+    BASH_ID not in {i["id"] for i in record_of(S_LATER).get("items", [])},
+    json.dumps(record_of(S_LATER).get("items"))[:300],
+)
+hook("stop", {**later, "last_assistant_message": "DONE: ok", "background_tasks": []})
 
 # --- the dead fixture and the live fixture --------------------------------------------------------
 print("inflight.py start - a dead item is reported, a live one is left alone")
@@ -383,6 +410,7 @@ live_agent = live_tasks / f"{AGENT_ID}.output"
 live_bash.write_text("run 3/10\n", encoding="utf-8")
 live_agent.write_text("{}\n", encoding="utf-8")
 live_transcript = transcript_for(S_LIVE, live_bash, live_agent)
+register(S_LIVE, os.getpid())
 hook(
     "stop",
     {
@@ -393,7 +421,6 @@ hook(
         "background_tasks": [{"id": BASH_ID, "type": "shell", "status": "running", "description": "eval live"}],
     },
 )
-register(S_LIVE, os.getpid())
 r = hook("start", {"hook_event_name": "SessionStart", "session_id": S_NEW, "cwd": str(REPO), "source": "startup"})
 out = r.stdout
 check("start exits 0", r.returncode == 0, r.stderr)
@@ -407,6 +434,12 @@ check("the live fixture is left alone: nothing about its session", S_LIVE[:8] no
 
 r = hook("start", {"hook_event_name": "SessionStart", "session_id": S_NEW, "cwd": str(REPO), "source": "startup"})
 check("each record is reported to a session once", r.returncode == 0 and r.stdout.strip() == "", r.stdout)
+r = hook("start", {"hook_event_name": "SessionStart", "session_id": S_FRESH, "cwd": str(REPO), "source": "startup"})
+check(
+    "and to one session in all: a third session in the repository hears nothing of it",
+    f"DEAD: shell {BASH_ID}" not in r.stdout,
+    r.stdout,
+)
 check(
     "a live record shown nothing is not marked told, so its death still reaches this session",
     S_NEW in record_of(S_DEAD).get("reported_to", []) and S_NEW not in record_of(S_LIVE).get("reported_to", []),
@@ -423,13 +456,15 @@ sub.mkdir(parents=True)
 (sub / f"agent-{AGENT_ID}.jsonl").write_text("{}\n", encoding="utf-8")
 r = hook("start", {"hook_event_name": "SessionStart", "session_id": S_NEW, "cwd": str(REPO), "source": "startup"})
 check(
-    "owner running, outputs quiet past stuck-after, agent transcript fresh: only the shell is STALLED",
-    f"STALLED: shell {BASH_ID}" in r.stdout and f"STALLED: subagent {AGENT_ID}" not in r.stdout,
+    "STALLED is never told: its session still runs, or the wait is quiet by design",
+    "STALLED" not in r.stdout and S_LIVE[:8] not in r.stdout,
     r.stdout,
 )
+r = cli("list")
+live_part = r.stdout.split(S_LIVE, 1)[-1].split("\n\n")[0]
 check(
-    "a running owner with a stalled item still has its note surfaced",
-    "Resume note - session " + S_LIVE in r.stdout,
+    "owner running, outputs quiet past stuck-after, agent transcript fresh: only the shell is STALLED",
+    f"stalled  shell {BASH_ID}" in live_part and f"live     subagent {AGENT_ID}" in live_part,
     r.stdout,
 )
 
@@ -441,7 +476,7 @@ git(REPO, "switch", "-q", "feat/x")
 git(REPO, "add", "fix.txt")
 git(REPO, "commit", "-q", "-m", "fix")
 git(REPO, "switch", "-q", "main")
-rewrite(S_DEAD, reported_to=[S_DEAD])
+rewrite(S_DEAD, reported_to=[])
 r = hook("start", {"hook_event_name": "SessionStart", "session_id": S_NEW, "cwd": str(REPO), "source": "startup"})
 check(
     "a product that moved after the record is not reported (the line item), dead tasks still are",
@@ -469,6 +504,12 @@ check(
 )
 verdict, _ = mod.judge(rec, bash_item, time.time(), None)
 check("a registry that vouches for no one: never dead, the stuck-after clock decides", verdict == "stalled", verdict)
+verdict, _ = mod.judge({**rec, "owner_listed": False}, bash_item, time.time(), set())
+check(
+    "an owner its own Stop did not find in the registry (another profile's): never dead",
+    verdict == "stalled",
+    verdict,
+)
 
 r = hook("start", {"hook_event_name": "SessionStart", "session_id": S_LIVE, "cwd": str(REPO), "source": "compact"})
 check("compact: the session's own note is printed again", "Resume note - session " + S_LIVE in r.stdout, r.stdout)
@@ -481,8 +522,8 @@ check(
 
 # --- a later session's Stop tells the user ---------------------------------------------------------
 print("inflight.py stop - a later session's Stop reports dead work in systemMessage, never blocking")
-rewrite(S_DEAD, reported_to=[S_DEAD])
-register(S_LATER, os.getppid())  # a Stop's own session runs: the registry must list it to be trusted
+rewrite(S_DEAD, stop_told=[])
+register(S_LATER, os.getppid())
 r = hook(
     "stop",
     {
@@ -512,25 +553,59 @@ r = hook(
     {"hook_event_name": "Stop", "session_id": S_LATER, "cwd": str(REPO), "last_assistant_message": "DONE: y"},
 )
 check("the Stop report is made once per session", r.returncode == 0 and not r.stdout.strip(), r.stdout)
+r = hook(
+    "stop",
+    {"hook_event_name": "Stop", "session_id": S_FRESH, "cwd": str(REPO), "last_assistant_message": "DONE: z"},
+)
+check("and once in all: another session's Stop says nothing of it", not r.stdout.strip(), r.stdout)
 
 print("inflight.py - a registry it cannot trust never yields DEAD")
 aside = TMP / "sessions-aside"
 SESSIONS.rename(aside)
-S_FRESH = "55555555-eeee-4eee-8eee-000000000005"
+rewrite(S_DEAD, reported_to=[])
 r = hook("start", {"hook_event_name": "SessionStart", "session_id": S_FRESH, "cwd": str(REPO), "source": "startup"})
 check(
-    "no registry: no DEAD or ENDED, the dead fixture reads STALLED",
-    "DEAD:" not in r.stdout and "ENDED:" not in r.stdout and f"STALLED: shell {BASH_ID}" in r.stdout,
+    "no registry: no DEAD or ENDED (the dead fixture is only stalled, and not told)",
+    r.returncode == 0 and "DEAD:" not in r.stdout and "ENDED:" not in r.stdout,
     r.stdout,
 )
 aside.rename(SESSIONS)
 S_OTHER = "66666666-ffff-4fff-8fff-000000000006"
-rewrite(S_DEAD, stop_told=[])
-r = hook(
+other_tasks = outputs / S_OTHER / "tasks"
+other_tasks.mkdir(parents=True)
+other_bash = other_tasks / f"{BASH_ID}.output"
+other_bash.write_text("x\n", encoding="utf-8")
+hook(
     "stop",
-    {"hook_event_name": "Stop", "session_id": S_OTHER, "cwd": str(REPO), "last_assistant_message": "DONE: z"},
+    {
+        **payload,
+        "session_id": S_OTHER,
+        "transcript_path": str(transcript_for(S_OTHER, other_bash, other_bash)),
+        "last_assistant_message": f"IN FLIGHT: eval {BASH_ID}.",
+    },
 )
-check("a Stop whose own session the registry does not list: no DEAD either", "DEAD:" not in r.stdout, r.stdout)
+rewrite(S_OTHER, recorded_at=time.time() - 3 * 3600)
+age(other_bash, 4 * 3600)
+r = hook("start", {"hook_event_name": "SessionStart", "session_id": S_FRESH, "cwd": str(REPO), "source": "startup"})
+listed = cli("list").stdout.split(S_OTHER, 1)[-1].split("\n\n")[0]
+check(
+    "a record whose owner was not in this registry at its Stop is never DEAD: stalled in list, not told",
+    S_OTHER[:8] not in r.stdout and f"stalled  shell {BASH_ID}" in listed,
+    r.stdout + listed,
+)
+bad = next(STATE.glob(f"inflight/*/{S_OTHER}.json"))
+data = json.loads(bad.read_text(encoding="utf-8"))
+data["items"][0]["branches"] = "not a mapping"
+data["reported_to"] = []
+bad.write_text(json.dumps(data), encoding="utf-8")
+rewrite(S_DEAD, reported_to=[])
+r = hook("start", {"hook_event_name": "SessionStart", "session_id": S_FRESH, "cwd": str(REPO), "source": "startup"})
+check(
+    "a malformed record is skipped with a notice; the others are still reported",
+    r.returncode == 0 and "skipped a malformed record" in r.stderr and f"DEAD: shell {BASH_ID}" in r.stdout,
+    r.stdout + r.stderr,
+)
+bad.unlink()
 
 # --- fail open, CLI ----------------------------------------------------------------------------------
 print("inflight.py - fails open; list and dismiss")
@@ -565,9 +640,63 @@ check(
     f"{mod.CLOSING_LINE.pattern!r} vs {nopunt.CLOSING_LINE.pattern!r}",
 )
 check(
-    "the Resume block the skill asks for is not bounced by no-punt as a leftover list",
+    "a close with PR, Running, Left and Next lines is not bounced by no-punt as a leftover list",
     nopunt.hand_back(IN_FLIGHT_MESSAGE) is None,
     str(nopunt.hand_back(IN_FLIGHT_MESSAGE)),
+)
+
+# --- replay-inflight.py ---------------------------------------------------------------------------
+print("replay-inflight.py - counts what the hook would tell, on transcripts")
+rp = TMP / "replay-projects" / "c--repo-r"
+rp.mkdir(parents=True)
+
+
+def turn(at: str, text: str) -> list[dict[str, Any]]:
+    return [
+        {"type": "user", "timestamp": at, "message": {"role": "user", "content": "go"}},
+        {
+            "type": "assistant",
+            "timestamp": at,
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
+        },
+    ]
+
+
+launch = {
+    "type": "user",
+    "timestamp": "2026-12-01T10:00:01Z",
+    "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "started"}]},
+    "toolUseResult": {"backgroundTaskId": "bdied0001"},
+}
+sessions_r = {
+    "a1": [*turn("2026-12-01T10:00:00Z", "x"), launch, *turn("2026-12-01T10:01:00Z", "IN FLIGHT: eval bdied0001.")],
+    "a2": [*turn("2026-12-01T11:00:00Z", "IN FLIGHT: PR #9 waits for review.")],
+    "a3": [*turn("2026-12-01T12:00:00Z", "IN FLIGHT: x"), *turn("2026-12-01T12:05:00Z", "DONE: y")],
+    "a4": [*turn("2026-12-01T13:00:00Z", "DONE: later session")],
+}
+for name, recs in sessions_r.items():
+    (rp / f"{name}.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+r = subprocess.run(
+    [
+        sys.executable,
+        str(ROOT / "scripts" / "replay-inflight.py"),
+        "--since",
+        "2026-11-30",
+        "--projects",
+        str(rp.parent),
+    ],
+    capture_output=True,
+    text=True,
+    env=ENV,
+    timeout=120,
+)
+check(
+    "replay: an orphaned task is told once, a line-only record never; DONE closes",
+    r.returncode == 0
+    and "orphaned 1, line only 1" in r.stdout
+    and "IN FLIGHT closes: 3 in 3 sessions" in r.stdout
+    and "what inflight.py tells (DEAD / ENDED tasks only, once in all): 1 records" in r.stdout,
+    r.stdout + r.stderr,
 )
 
 shutil.rmtree(TMP, ignore_errors=True)
