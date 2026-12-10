@@ -282,7 +282,10 @@ def closing_state(text: str) -> str | None:
     work running), else the last closing line's state, else None. Fenced or quoted examples do not count."""
     _, matches = closing_matches(text)
     states = [m.group(1).replace("-", " ") for m in matches]
-    states = [st for st, m in zip(states, matches, strict=True) if not (st == "IN FLIGHT" and nothing_after(m))]
+    claims = [st for st, m in zip(states, matches, strict=True) if not (st == "IN FLIGHT" and nothing_after(m))]
+    if states and not claims:
+        return "DONE"  # only `IN FLIGHT: none`: the close says nothing runs
+    states = claims
     if "IN FLIGHT" in states:
         return "IN FLIGHT"
     return states[-1] if states else None
@@ -524,7 +527,9 @@ def build_record(payload: dict[str, Any], message: str, now: float, cache: Path 
                 "id": task_id,
                 "kind": str(task.get("type") or launch.get("kind") or "task"),
                 "label": str(task.get("description") or launch.get("description") or task.get("command") or "")[:200],
-                "session_bound": str(task.get("type") or launch.get("kind") or "") in SESSION_BOUND,
+                # A launch result in the transcript shows a background shell or async agent, observed to end with
+                # its session, whatever word the payload's `type` uses (its values are documented as prose only).
+                "session_bound": bool(launch) or str(task.get("type") or "") in SESSION_BOUND,
                 "from_payload": True,
                 "watch": watch_files(
                     task_id, session, transcript, launch.get("output", ""), str(task.get("type") or "")

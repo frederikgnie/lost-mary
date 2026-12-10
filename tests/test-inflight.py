@@ -415,6 +415,30 @@ hook(
 )
 items = {i["id"]: i for i in record_of(S_FRESH).get("items", [])}
 check("a running task the close does not name (a dev server) is not recorded", "b0devsrv" not in items, str(items))
+hook(
+    "stop",
+    {
+        **fresh,
+        "last_assistant_message": f"IN FLIGHT: eval {BASH_ID}.",
+        "background_tasks": [{"id": BASH_ID, "type": "local_bash", "status": "running"}],
+    },
+)
+check(
+    "a payload type word it does not know, for a task with a launch result: still session-bound",
+    record_of(S_FRESH).get("items", [{}])[0].get("session_bound") is True,
+    json.dumps(record_of(S_FRESH).get("items"))[:300],
+)
+hook("stop", {**fresh, "last_assistant_message": "- IN FLIGHT: none", "background_tasks": []})
+check("a close whose only closing line is `IN FLIGHT: none` removes the record, like DONE", not record_of(S_FRESH))
+hook(
+    "stop",
+    {
+        **fresh,
+        "last_assistant_message": "IN FLIGHT: the cloud session c0cloud01 ports the parser.",
+        "background_tasks": [dev, cloud],
+    },
+)
+items = {i["id"]: i for i in record_of(S_FRESH).get("items", [])}
 check(
     "a named task of a type that may outlive its session (cloud session) is recorded, never session-bound",
     "c0cloud01" in items and items["c0cloud01"]["session_bound"] is False,
@@ -445,6 +469,12 @@ with cache_t.open("a", encoding="utf-8") as handle:
     handle.write(note_line("bcache001")[40:] + "\n")
 launched, _, _, told = mod_scan.scan_transcript(str(cache_t), cache)
 check("  and read whole once complete, from the cached offset", "bcache001" in launched and "bcache001" in told)
+saved = json.loads(cache.read_text(encoding="utf-8"))
+check("the cache's offset is the end of the last whole record", saved["offset"] == cache_t.stat().st_size, str(saved))
+raw = cache_t.read_bytes()
+cache_t.write_bytes(raw.replace(b"bcache001", b"bcache00X", 1))  # same length, before the offset
+launched, _, _, _ = mod_scan.scan_transcript(str(cache_t), cache)
+check("bytes before the cached offset are not read again", "bcache00X" not in launched, str(launched))
 cache_t.write_text(json.dumps({"type": "user", "toolUseResult": {"backgroundTaskId": "bcache002"}}) + "\n")
 launched, _, _, told = mod_scan.scan_transcript(str(cache_t), cache)
 check(
