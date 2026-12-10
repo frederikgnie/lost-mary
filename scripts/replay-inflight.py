@@ -20,8 +20,10 @@ KEEP_DAYS (the hook tells each reading session once). It also counts the runtime
 finish - which cover part of the same ground.
 
 What it cannot see: output-file mtimes (gone or moved since), so DEAD vs ENDED vs STALLED is not split further;
-`background_tasks` (absent from transcripts), so a running task never named on the IN FLIGHT line is not an
-item here, as it is not in the hook either; and the session registry (judging uses it, opening does not).
+`background_tasks` (absent from transcripts) - the hook records only the tasks the close names (the IN FLIGHT line
+or a `Running:` line), as here, and takes their type from it: a named cloud session or workflow, never told
+DEAD by the hook, is counted here as a launch only if the transcript shows it as one; and the session registry
+(judging uses it, opening does not).
 
 Not installed: a development tool for this repository, like replay-blocked.py and usage.py.
 
@@ -116,7 +118,8 @@ def close_turn(session: Session, text: str, launches: set[str], at: float) -> No
     if state == "IN FLIGHT":
         session.in_flight_closes += 1
         paragraph = INFLIGHT.in_flight_paragraph(text)
-        named = {i for i in launches if re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", paragraph)}
+        claimed = "\n".join([paragraph, *INFLIGHT.resume_lines(text).get("Running", [])])
+        named = {i for i in launches if INFLIGHT.names(claimed, i)}
         session.open_ids = named - session.notified
         session.open_line = " ".join(paragraph.splitlines()[0].split())[:160] if paragraph else ""
         session.open_at = at

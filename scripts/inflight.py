@@ -17,7 +17,8 @@ stop (Stop hook, the lead)
       <state>/inflight/<repo>/<session_id>.md     the resume note
     and a `DONE:` or `BLOCKED:` close removes that session's pair (its work landed or was dropped).
     A running task with no IN FLIGHT close is no claim (a dev server, a monitor): nothing is recorded.
-    An item is a background task the payload lists running or the line names (id, type, description, its
+    An item is a background task the close names - on the IN FLIGHT line or a `Running:` line - that has
+    not reported back (id, type and status from the payload when it lists it; description, its
     output file and subagent transcript) or the IN FLIGHT line itself with the products it names: a
     path (in backticks or with a slash, under the cwd or absolute), a local branch (its tip is
     recorded), `stuck after <n>m|h` (default 30 minutes, `$LOST_MARY_STUCK_AFTER` in minutes).
@@ -25,9 +26,10 @@ stop (Stop hook, the lead)
     ended, says so in `systemMessage` - shown to the user; it never blocks
     and never continues the turn (Stop `additionalContext` would). A turn in between with no closing
     line (a question answered while the work runs) keeps the record, minus the tasks the payload's
-    `background_tasks` now shows ended; once none is left, the record goes. Closing IN FLIGHT again on
-    the same items keeps the record's clock and marks. The Stop also notes whether the session registry
-    lists the session (`owner_listed`): only then can its absence later mean the session ended.
+    `background_tasks` now shows ended; once none is left and the line names no product, the record
+    goes. Closing IN FLIGHT again on the same items keeps the record's clock and marks. The Stop also
+    notes whether the session registry lists the session (`owner_listed`): only then can its absence
+    later mean the session ended.
 
 start (SessionStart hook)
     Prints, into the new session's context, other sessions' DEAD or ENDED tasks with those sessions'
@@ -83,6 +85,7 @@ which would block the Stop it is wired to.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import importlib.util
 import json
@@ -115,6 +118,9 @@ DONE_MEANS = re.compile(r"(?im)^[ \t*#>_-]*done\s+means\b[^\w\n`]*(.+?)\s*$")
 BASH_OUT = re.compile(r"Output is being written to: ([^\n\"]+?\.output)")
 AGENT_OUT = re.compile(r"output_file: ([^\n\"]+?\.output)")
 NOTIFIED = re.compile(r"<task-id>([A-Za-z0-9_-]{1,64})</task-id>")
+# Task types that end with their session (observed for background shells and subagents; a monitor is a
+# shell). A cloud session, a workflow, a teammate or an MCP task may outlive it: never judged DEAD.
+SESSION_BOUND = frozenset({"shell", "subagent", "monitor"})
 ENDED = frozenset({"completed", "complete", "done", "failed", "error", "errored", "killed", "stopped", "cancelled"})
 DEFAULT_BRANCHES = frozenset({"main", "master", "trunk", "develop"})
 MAX_PATHS = 6
@@ -176,20 +182,32 @@ def git_dirs(cwd: str) -> tuple[Path, Path] | None:
 SHA = re.compile(r"^[0-9a-f]{40,64}$")
 
 
+RESERVED = frozenset({"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))})
+
+
+@functools.cache
+def packed_refs(common: Path) -> dict[str, str]:
+    """packed-refs as {ref: sha}, read once per process (a monorepo's runs to megabytes)."""
+    refs: dict[str, str] = {}
+    with contextlib.suppress(OSError):
+        for line in (common / "packed-refs").read_text(encoding="utf-8", errors="replace").splitlines():
+            sha, _, name = line.partition(" ")
+            if SHA.match(sha):
+                refs[name.strip()] = sha
+    return refs
+
+
 def read_ref(dirs: tuple[Path, Path], ref: str) -> str | None:
     """The sha a ref names: its loose file (the worktree's own gitdir first, then the common dir), else packed-refs."""
+    if any(part.split(".")[0].lower() in RESERVED for part in ref.split("/")):
+        return None  # a Windows device name (`con`, `nul`): opening it would read the console, not a file
     gitdir, common = dirs
     for base in (gitdir, common):
         with contextlib.suppress(OSError):
             value = (base / ref).read_text(encoding="utf-8", errors="replace").strip()
             if SHA.match(value):
                 return value
-    with contextlib.suppress(OSError):
-        for line in (common / "packed-refs").read_text(encoding="utf-8", errors="replace").splitlines():
-            sha, _, name = line.partition(" ")
-            if name.strip() == ref and SHA.match(sha):
-                return sha
-    return None
+    return packed_refs(common).get(ref)
 
 
 def head_of(dirs: tuple[Path, Path]) -> tuple[str, str]:
@@ -250,11 +268,21 @@ def closing_matches(text: str) -> tuple[str, list[re.Match[str]]]:
     return clean, [m for m in CLOSING_LINE.finditer(clean) if m.start() >= cut]
 
 
+NOTHING = re.compile(r"(?i)^[\s`*_]*(?:none|nothing|n/?a|-)?[\s`*_.]*$")
+
+
+def nothing_after(match: re.Match[str]) -> bool:
+    """`IN FLIGHT: none` in a status list says nothing runs: not a claim."""
+    rest = match.string[match.end() - 1 :].split("\n", 1)[0]
+    return NOTHING.match(rest) is not None
+
+
 def closing_state(text: str) -> str | None:
     """IN FLIGHT when any closing line of the close says so (an `IN FLIGHT:` beside a `BLOCKED:` still leaves
     work running), else the last closing line's state, else None. Fenced or quoted examples do not count."""
     _, matches = closing_matches(text)
     states = [m.group(1).replace("-", " ") for m in matches]
+    states = [st for st, m in zip(states, matches, strict=True) if not (st == "IN FLIGHT" and nothing_after(m))]
     if "IN FLIGHT" in states:
         return "IN FLIGHT"
     return states[-1] if states else None
@@ -263,7 +291,7 @@ def closing_state(text: str) -> str | None:
 def in_flight_paragraph(text: str) -> str:
     """The closing IN FLIGHT line and the rest of its paragraph, or "" when the message does not close on one."""
     clean, matches = closing_matches(text)
-    flight = [m for m in matches if m.group(1).replace("-", " ") == "IN FLIGHT"]
+    flight = [m for m in matches if m.group(1).replace("-", " ") == "IN FLIGHT" and not nothing_after(m)]
     if not flight:
         return ""
     return PARAGRAPH_BREAK.split(clean[flight[-1].start() :], maxsplit=1)[0].strip()
@@ -461,6 +489,10 @@ def last_assistant_text(transcript: str) -> str:
     return last
 
 
+def names(text: str, task_id: str) -> bool:
+    return re.search(rf"(?<![\w-]){re.escape(task_id)}(?![\w-])", text) is not None
+
+
 def build_record(payload: dict[str, Any], message: str, now: float, cache: Path | None = None) -> dict[str, Any] | None:
     """The in-flight record this stop leaves, or None when nothing is in flight."""
     session = str(payload.get("session_id") or "")
@@ -477,8 +509,10 @@ def build_record(payload: dict[str, Any], message: str, now: float, cache: Path 
     resume = resume_lines(message)
     launches, pr_url, done_means, notified = scan_transcript(transcript, cache)
     launches = {i: launch for i, launch in launches.items() if i not in notified}  # reported back: not in flight
-    tasks = [t for t in tasks if t["id"] not in notified]
     product_text = "\n".join([paragraph, *resume.get("Running", [])])
+    # Only the tasks the close names: a dev server or a monitor started earlier and never mentioned is no
+    # claim, and would be told DEAD when its session exits (review round 3). The payload adds type and status.
+    tasks = [t for t in tasks if t["id"] not in notified and names(product_text, t["id"])]
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
     for task in tasks:
@@ -490,7 +524,7 @@ def build_record(payload: dict[str, Any], message: str, now: float, cache: Path 
                 "id": task_id,
                 "kind": str(task.get("type") or launch.get("kind") or "task"),
                 "label": str(task.get("description") or launch.get("description") or task.get("command") or "")[:200],
-                "session_bound": True,
+                "session_bound": str(task.get("type") or launch.get("kind") or "") in SESSION_BOUND,
                 "from_payload": True,
                 "watch": watch_files(
                     task_id, session, transcript, launch.get("output", ""), str(task.get("type") or "")
@@ -500,7 +534,7 @@ def build_record(payload: dict[str, Any], message: str, now: float, cache: Path 
             }
         )
     for task_id, launch in launches.items():
-        if task_id not in seen and re.search(rf"(?<![\w-]){re.escape(task_id)}(?![\w-])", product_text):
+        if task_id not in seen and names(product_text, task_id):
             seen.add(task_id)
             items.append(
                 {
@@ -595,8 +629,13 @@ def resume_note(record: dict[str, Any]) -> str:
 def write_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
 
 
 def load_sessions_module() -> ModuleType | None:
@@ -790,8 +829,12 @@ def report(
                 continue  # told here already, or told to another session: once in all
             if not loaded:
                 running, loaded = running_sessions(), True
-            verdicts = [(item, *judge(record, item, now, running)) for item in record["items"]]
-            bad = [(item, verdict, why) for item, verdict, why in verdicts if verdict in TOLD and not own]
+            gone = running is not None and record.get("owner_listed") is True and record["session_id"] not in running
+            if not own and not gone:
+                continue  # nothing can be DEAD or ENDED while its owner runs: no stat on this hot path
+            bound = [item for item in record["items"] if item.get("session_bound") and not own]
+            verdicts = [(item, *judge(record, item, now, running)) for item in bound]
+            bad = [(item, verdict, why) for item, verdict, why in verdicts if verdict in TOLD]
             for item, verdict, why in bad:
                 label = f' "{item["label"]}"' if item.get("label") else ""
                 where = f"IN FLIGHT at {stamp(record['recorded_at'])}, branch {record.get('branch') or '?'}"
@@ -947,9 +990,12 @@ def cli(argv: list[str], now: float) -> int:
             print(f"no in-flight records for this repository ({folder})")
         for path, record in records:
             print(f"{record['session_id']}  {stamp(record['recorded_at'])}  branch {record.get('branch') or '?'}")
-            for item in record["items"]:
-                verdict, why = judge(record, item, now, running)
-                print(f"  {verdict:8} {item['kind']} {item['id']}: {why}")
+            try:
+                for item in record["items"]:
+                    verdict, why = judge(record, item, now, running)
+                    print(f"  {verdict:8} {item['kind']} {item['id']}: {why}")
+            except Exception as exc:  # noqa: BLE001 - one bad record must not hide the rest
+                print(f"  (malformed record: {type(exc).__name__}: {exc})")
             print(f"  note: {path.with_suffix('.md')}")
         return 0
     if argv[0] == "dismiss" and len(argv) == 2 and (argv[1] == "all" or len(argv[1]) >= 8):

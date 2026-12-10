@@ -168,9 +168,8 @@ more than 30 minutes. That line is all the Stop hook (`inflight.py`) needs: it
 writes the resume note itself, from the line, the transcript's launches and
 PR, and the branch, and a later session is told once if a task it names died
 with the session (`inflight.py list` shows the rest).
-`Left:` / `Next:` lines in the close are added to the note if present. On a
-pause, commit the edits as `wip:` on the task's branch first. Taking an item
-over: read the note, redo what died, then `inflight.py dismiss <session>`.
+`Left:` / `Next:` lines in the close are added to the note if present. Taking
+an item over: read the note, redo what died, then `inflight.py dismiss <session>`.
 If the branch is meant to become a pull request, `/pr` opens it
 with the account that owns the repository and carries those results into the
 body. Handing a PR to another session to merge: stamp it first and name the

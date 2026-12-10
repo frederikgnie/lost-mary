@@ -365,24 +365,28 @@ hook("stop", {**later, "last_assistant_message": "BLOCKED: the API key is yours 
 check("  and a plain BLOCKED close removes it", not record_of(S_LATER))
 
 
-def note_line(task_id: str, quoted: bool) -> str:
+def note_line(task_id: str, shape: str = "real") -> str:
     text = f"<task-notification>\n<task-id>{task_id}</task-id>\n<status>completed</status>\n</task-notification>"
-    if quoted:  # a tool result that only quotes one (a grep over transcripts) is not a notification
+    if shape == "tool_result_block":  # a tool result quoting one (a grep over transcripts), no toolUseResult key
         content: Any = [{"type": "tool_result", "tool_use_id": "t9", "content": text}]
-        return json.dumps({"type": "user", "message": {"role": "user", "content": content}, "toolUseResult": {}})
+        return json.dumps({"type": "user", "message": {"role": "user", "content": content}})
+    if shape == "tool_use_result":  # the toolUseResult key alone marks a tool result, even with plain text content
+        return json.dumps({"type": "user", "message": {"role": "user", "content": text}, "toolUseResult": {}})
     return json.dumps({"type": "user", "message": {"role": "user", "content": text}})
 
 
+def item_ids(session: str) -> set[str]:
+    return {i["id"] for i in record_of(session).get("items", [])}
+
+
 hook("stop", later)
+for shape in ("tool_result_block", "tool_use_result"):
+    with other.open("a", encoding="utf-8") as handle:
+        handle.write(note_line(BASH_ID, shape) + "\n")
+    hook("stop", {**no_list, "last_assistant_message": "ok"})
+    check(f"a tool result that quotes a task notification ends nothing ({shape})", BASH_ID in item_ids(S_LATER))
 with other.open("a", encoding="utf-8") as handle:
-    handle.write(note_line(BASH_ID, quoted=True) + "\n")
-hook("stop", {**no_list, "last_assistant_message": "ok"})
-check(
-    "a tool result that quotes a task notification ends nothing",
-    BASH_ID in {i["id"] for i in record_of(S_LATER).get("items", [])},
-)
-with other.open("a", encoding="utf-8") as handle:
-    handle.write(note_line(BASH_ID, quoted=False) + "\n")
+    handle.write(note_line(BASH_ID) + "\n")
 hook("stop", {**no_list, "last_assistant_message": "ok"})
 check(
     "the transcript's task notification ends the task: a turn in between drops it",
@@ -395,6 +399,62 @@ check(
     json.dumps(record_of(S_LATER).get("items"))[:300],
 )
 hook("stop", {**later, "last_assistant_message": "DONE: ok", "background_tasks": []})
+
+print("inflight.py stop - what a close claims: named tasks, session-bound types, `IN FLIGHT: none`")
+fresh_t = transcript_for(S_FRESH, dead_bash, dead_agent)
+fresh = {**payload, "session_id": S_FRESH, "transcript_path": str(fresh_t)}
+dev = {"id": "b0devsrv", "type": "shell", "status": "running", "description": "npm run dev"}
+cloud = {"id": "c0cloud01", "type": "cloud session", "status": "running", "description": "port the parser"}
+hook(
+    "stop",
+    {
+        **fresh,
+        "last_assistant_message": "IN FLIGHT: the cloud session c0cloud01 ports the parser.",
+        "background_tasks": [dev, cloud],
+    },
+)
+items = {i["id"]: i for i in record_of(S_FRESH).get("items", [])}
+check("a running task the close does not name (a dev server) is not recorded", "b0devsrv" not in items, str(items))
+check(
+    "a named task of a type that may outlive its session (cloud session) is recorded, never session-bound",
+    "c0cloud01" in items and items["c0cloud01"]["session_bound"] is False,
+    str(items),
+)
+hook(
+    "stop", {**fresh, "last_assistant_message": "Status:\n- IN FLIGHT: none\n- DONE: merged #9", "background_tasks": []}
+)
+check("`IN FLIGHT: none` in a status list is no claim: the DONE close removes the record", not record_of(S_FRESH))
+hook("stop", {**fresh, "last_assistant_message": "IN FLIGHT: results land in `evals/results/confirm-9`."})
+hook("stop", {**fresh, "last_assistant_message": "It is 3.", "background_tasks": []})
+check(
+    "a line-only record survives a turn in between whose task list is empty",
+    item_ids(S_FRESH) == {"line"},
+    str(item_ids(S_FRESH)),
+)
+hook("stop", {**fresh, "last_assistant_message": "DONE: ok", "background_tasks": []})
+
+print("inflight.py - the transcript scan cache")
+mod_scan = load(SCRIPT, "inflight_scan")
+cache_t = TMP / "cache-transcript.jsonl"
+cache = TMP / "cache.scan"
+launch_line = json.dumps({"type": "user", "toolUseResult": {"backgroundTaskId": "bcache001"}, "message": {}})
+cache_t.write_text(launch_line + "\n" + note_line("bcache001")[:40], encoding="utf-8")  # the last record half-written
+launched, _, _, told = mod_scan.scan_transcript(str(cache_t), cache)
+check("a half-written last record is left for the next read", "bcache001" in launched and not told, str(told))
+with cache_t.open("a", encoding="utf-8") as handle:
+    handle.write(note_line("bcache001")[40:] + "\n")
+launched, _, _, told = mod_scan.scan_transcript(str(cache_t), cache)
+check("  and read whole once complete, from the cached offset", "bcache001" in launched and "bcache001" in told)
+cache_t.write_text(json.dumps({"type": "user", "toolUseResult": {"backgroundTaskId": "bcache002"}}) + "\n")
+launched, _, _, told = mod_scan.scan_transcript(str(cache_t), cache)
+check(
+    "a transcript shorter than the cached offset is read again from the start",
+    "bcache002" in launched,
+    str(launched),
+)
+(TMP / "other.jsonl").write_text(json.dumps({"type": "user"}) + "\n" * 400, encoding="utf-8")
+launched, _, _, _ = mod_scan.scan_transcript(str(TMP / "other.jsonl"), cache)
+check("a cache for another transcript is not used", not launched, str(launched))
 
 # --- the dead fixture and the live fixture --------------------------------------------------------
 print("inflight.py start - a dead item is reported, a live one is left alone")
@@ -417,7 +477,7 @@ hook(
         **payload,
         "session_id": S_LIVE,
         "transcript_path": str(live_transcript),
-        "last_assistant_message": f"IN FLIGHT: review agent {AGENT_ID} on PR #51.",
+        "last_assistant_message": f"IN FLIGHT: review agent {AGENT_ID} and eval {BASH_ID} on PR #51.",
         "background_tasks": [{"id": BASH_ID, "type": "shell", "status": "running", "description": "eval live"}],
     },
 )
@@ -596,6 +656,7 @@ check(
 bad = next(STATE.glob(f"inflight/*/{S_OTHER}.json"))
 data = json.loads(bad.read_text(encoding="utf-8"))
 data["items"][0]["branches"] = "not a mapping"
+data["owner_listed"] = True  # its owner gone, so it is judged (a record whose owner runs is skipped unread)
 data["reported_to"] = []
 bad.write_text(json.dumps(data), encoding="utf-8")
 rewrite(S_DEAD, reported_to=[])
