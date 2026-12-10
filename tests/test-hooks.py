@@ -1018,6 +1018,13 @@ for text, want in [
     # a disclaimer hides only its own object, not a later claim on the same line
     ("None of the tests have been run yet; ruff is clean.", True),
     ("I haven't run the tests or ruff, so I can't say they're clean.", False),
+    # third review of PR #51: a hedge in the claim's clause is no report; a stated result in another form is one
+    ("I haven't run the tests, so I can't say whether the suite passes.", False),
+    ("I haven't run the tests, so I can't confirm the build is green.", False),
+    ("Done means: `uv run pytest -q` passes - confirmed: 42 passed in 1.2s.", True),
+    ("Done means: `pytest -q` passes (42 passed).", True),
+    ("Done means: `pytest -q` passes. Result: 42 passed, ruff clean.", True),
+    ("Assumption: done means `pytest -q` reports all tests passed.", False),
 ]:
     expect_true(f"claims_validation({text!r}) == {want}", ce.claims_validation(text) is want, text)
 for path, want in [

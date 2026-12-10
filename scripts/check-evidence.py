@@ -652,26 +652,42 @@ PREDICTION_NEAR = re.compile(
     r"\b(?:should|would|will|expects?|ought\s+to|once|after\s+you|when\s+you|going\s+to)\b|\b\w+['\u2019]ll\b", re.I
 )
 PREDICTION_LEAD = re.compile(r"\b(?:after|when|once|if)\s+you\b|\bexpected:", re.I)
+# A hedge in the claim's own clause is no report: "I haven't run the tests, so I can't say whether the suite
+# passes" (third review of PR #51; main bounced the same shape whenever the claim missed the disclaimer).
+HEDGE = re.compile(
+    r"\b(?:whether|if|not\s+sure|(?:can|don|didn)[\N{RIGHT SINGLE QUOTATION MARK}']?t\s+(?:say|confirm|tell|know)"
+    r"|cannot\s+(?:say|confirm|tell))\b",
+    re.I,
+)
 CLAUSE_START = re.compile(r"[;!?:,]|\.(?=\s)|\s[-\u2013\u2014]\s")
 
 
 # The operating rules ask for a "Done means: <check>" line before the work; reading 6 of PR #49 bounced one
 # ("**Done means:** `python -m pytest test_logsince.py -q` reports 7 tests passed") as a claimed pass.
-DONE_MEANS_START = re.compile(r"\W{0,6}done\s+means\W{0,6}", re.IGNORECASE)
+DONE_MEANS_START = re.compile(r"\W{0,6}(?:assumption\W{0,4})?done\s+means\W{0,6}", re.IGNORECASE)
 # A Done-means line that also states its result is a claim. Only explicit result markers count (two reviews of
 # PR #51): an arrow ("-> met"), "met", "and it does", a check mark, "(passed)" / "(verified)". Words that also
 # occur inside a predicate ("holds", "when done", "verified"), or a second check after a comma, do not.
 DONE_RESULT = re.compile(
     r"->|=>|\N{RIGHTWARDS ARROW}|\N{WHITE HEAVY CHECK MARK}|\N{CHECK MARK}|\N{HEAVY CHECK MARK}"
-    r"|\((?:pass(?:es|ed)?|verified|confirmed|met)\)|\bmet\b|\b(?:and\s+)?(?:it\s+does|they\s+do)\b",
+    r"|\((?:pass(?:es|ed)?|verified|confirmed|met)\)|\(\s*\d+\s+passed\b|\bmet\b|\bconfirmed\b"
+    r"|\b(?:and\s+)?(?:it\s+(?:now\s+)?does|they\s+(?:now\s+)?do)\b(?!\s+not\b)",
     re.IGNORECASE,
 )
+SENTENCE_BREAK = re.compile(r"\.\s|;")
 
 
 def is_bare_predicate(line: str) -> bool:
-    """A "Done means: <check>" line that names the check and states no result."""
+    """A "Done means: <check>" line that names the check and states no result.
+
+    A predicate is one sentence; a claim-shaped second sentence on the line is its result ("... passes. Result:
+    42 passed").
+    """
     start = DONE_MEANS_START.match(line)
-    return start is not None and not DONE_RESULT.search(line, start.end())
+    if start is None or DONE_RESULT.search(line, start.end()):
+        return False
+    brk = SENTENCE_BREAK.search(line, start.end())
+    return not (brk and CLAIM_RE.search(line, brk.end()))
 
 
 def claims_validation(message: str) -> bool:
@@ -692,7 +708,8 @@ def claims_validation(message: str) -> bool:
                 continue
             window = line[max(0, match.start() - 40) : match.start()]
             lead = re.split(r"(?<=[.!?;])\s", window)[-1]  # a lead-in never reaches into the previous sentence
-            if PREDICTION_LEAD.search(lead) or PREDICTION_NEAR.search(CLAUSE_START.split(window)[-1] + match.group(0)):
+            clause = CLAUSE_START.split(window)[-1] + match.group(0)
+            if PREDICTION_LEAD.search(lead) or PREDICTION_NEAR.search(clause) or HEDGE.search(clause):
                 pos = match.end()
                 continue
             return True
