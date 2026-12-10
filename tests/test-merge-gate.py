@@ -335,6 +335,60 @@ check(
     code == 0 and not ok and "run.sh" in line and "a.py" not in line,
     f"{text} | {line}",
 )
+
+
+def blob(rel: str, data: bytes) -> None:
+    (REPO / rel).write_bytes(data)
+
+
+git("switch", "-q", "--detach", "main")
+blob("bin.dat", b"\x00\x01one")
+B1 = commit("add a binary", {"b.txt": "base, with a binary\n"})
+at("o/bin", "41", B1)
+code, text = stamp()
+git("reset", "-q", "--soft", "main")
+blob("bin.dat", b"\x00\x01two")
+B2 = commit("add a binary, other bytes", {})
+at("o/bin", "41", B2)
+ok, line = ps.review_status(pr_now())
+check(
+    "patch: a binary file's content changed -> void, naming that file",
+    code == 0 and not ok and "1 file(s) - bin.dat" in line,
+    f"{text} | {line}",
+)
+check(
+    "patch: a binary chunk without blob ids gives no patch",
+    ps.file_id(b"diff --git a/x b/x\nBinary files a/x and b/x differ\n") is None,
+)
+
+git("switch", "-q", "--detach", "main")
+git("mv", "docs.md", "guide.md")
+R1 = commit("rename the docs", {"guide.md": "# Docs\n\nNow a guide.\n"})
+at("o/ren", "41", R1)
+code, text = stamp()
+git("switch", "-q", "main")
+commit("main moves on again", {"b.txt": "base, moved on twice\n"})
+git("switch", "-q", "--detach", R1)
+git("rebase", "-q", "main")
+R2 = git("rev-parse", "HEAD")
+at("o/ren", "41", R2)
+ok, line = ps.review_status(pr_now())
+check("patch: a rename with an edit, rebased -> the stamp still covers it", code == 0 and ok, f"{text} | {line}")
+git("update-index", "--chmod=+x", "guide.md")
+git("commit", "-q", "-m", "make it executable")
+R3 = git("rev-parse", "HEAD")
+at("o/ren", "41", R3)
+ok, line = ps.review_status(pr_now())
+check("patch: a mode change on top -> void, naming that file", not ok and "guide.md" in line, line)
+
+gh_side = (FIXTURES / "pr49-github.diff").read_bytes()
+git_side = (FIXTURES / "pr49-git.diff").read_bytes()
+a, b = ps.patch_from_diff(gh_side), ps.patch_from_diff(git_side)
+check(
+    "patch: PR #49 - GitHub's compare diff and git's give the same patch-id and file ids",
+    a is not None and b is not None and a.id == b.id and a.files == b.files and len(a.files) == 4,
+    f"{a} | {b}",
+)
 ps.drain_notes()
 
 
@@ -386,6 +440,12 @@ PR["body"] = (
 )
 held, _ = merge("41", LM, T_OWN)
 check("gate: ... a `# comment` inside fenced evidence is no heading", held is None, str(held))
+PR["body"] = "## Loosens a gate\n```\nsee below\n## Test plan\n- ci\n"
+held, _ = merge("41", LM, T_OWN)
+check("gate: ... a fence left open does not swallow the next heading", held is not None, str(held))
+PR["body"] = "## Loosens a gate\n~~~\n```\n# replay-commands output\n~~~\nshort\n"
+section = ps.evidence_section(PR["body"])
+check("gate: ... a fence closes only on its own character", section is not None and "replay" in section, str(section))
 held, allow = merge("41", LM, T_NONE)
 check("gate: ... and on the stamp alone, pinned", held is None and allow is not None, f"{held} {allow}")
 PR["body"] = ""

@@ -21,8 +21,11 @@ A verdict covers a patch, not a SHA (Lauren Tan's pstack, "Shipping"). The
 patch is GitHub's diff of the head against its merge base with the PR's base
 (`gh api repos/<r>/compare/<base>...<head>`, the same source at stamp and merge
 time). A stamp records its `git patch-id --verbatim` and, per file, the sha1 of
-that file's part of the diff, byte for byte, without the two things a rebase
-moves: the `index` line's blob ids and the hunk headers. A rebase that
+that file's part of the diff, byte for byte, without what a rebase moves: the
+`index` line's blob ids (a binary file keeps them - they are its content), a
+rename's similarity percentage and the hunk headers. Hunk positions are not
+compared, as `git patch-id` does not: an identical hunk moved to another place
+with the same context keeps the stamp. A rebase that
 leaves that diff unchanged keeps the stamp - the patch was reviewed, not the
 base it now sits on: what landed on the base meanwhile is that base's own
 reviewed work, and CI runs on the merged result. Any change voids it, and the
@@ -285,13 +288,20 @@ def git_patch_id(data: bytes) -> str | None:
     return parts[0] if done.returncode == 0 and parts else None
 
 
+MOVES_WITH_REBASE = (b"index ", b"similarity index ", b"dissimilarity index ")
+
+
 def file_id(chunk: bytes) -> str | None:
     """One file's id: the sha1 of its part of the diff, byte for byte, without what a rebase moves - the `index`
-    line's blob ids and the hunk headers (line numbers, function name). A binary file whose part carries no
-    `index` line has nothing that tells one content from another: None, and so no patch at all."""
-    kept = [line for line in lines_of(chunk) if not line.startswith(b"index ")]
-    if len(kept) == len(lines_of(chunk)) and (b"\nBinary files " in chunk or b"\nGIT binary patch" in chunk):
-        return None
+    line's blob ids, a rename's similarity percentage and the hunk headers (line numbers, function name). A binary
+    file keeps its `index` line: its blob ids are the only thing that tells one content from another, and a part
+    without one is None - no patch at all."""
+    lines = lines_of(chunk)
+    if b"\nBinary files " in chunk or b"\nGIT binary patch" in chunk:
+        if not any(line.startswith(b"index ") for line in lines):
+            return None
+        return "bin:" + hashlib.sha1(chunk).hexdigest()
+    kept = [line for line in lines if not line.startswith(MOVES_WITH_REBASE)]
     return hashlib.sha1(HUNK_HEADER.sub(b"@@", b"".join(kept))).hexdigest()
 
 
@@ -578,20 +588,30 @@ def labelled(pr: Pr) -> bool:
 
 def evidence_section(body: str) -> str | None:
     """The text under the PR body's `## Loosens a gate` heading (any level), up to the next heading outside a
-    fenced code block (a `# comment` in the evidence is no heading), else None."""
-    text = body.replace("\r\n", "\n")
-    found = EVIDENCE_HEADING.search(text)
-    if not found:
+    fenced code block (a `# comment` in the evidence is no heading), else None. A fence left open ends nothing:
+    the section then stops at the first heading, fenced or not. A keyword gate by design - "no tests were run"
+    passes it; the label and the reviewer are the control, the section is where their evidence must be written."""
+    lines = body.replace("\r\n", "\n").split("\n")
+    start = next((i for i, line in enumerate(lines) if EVIDENCE_HEADING.fullmatch(line)), None)
+    if start is None:
         return None
-    kept: list[str] = []
-    fenced = False
-    for line in text[found.end() :].split("\n"):
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced and re.match(r"#{1,6}\s", line):
-            break
-        kept.append(line)
-    return "\n".join(kept).strip()
+    rest = lines[start + 1 :]
+
+    def until_heading(fences: bool) -> list[str]:
+        kept: list[str] = []
+        fence = ""
+        for line in rest:
+            mark = line.lstrip()[:3]
+            if fences and mark in ("```", "~~~") and (not fence or mark == fence):
+                fence = "" if fence else mark
+                kept.append(line)
+            elif not fence and re.match(r"#{1,6}\s", line):
+                return kept
+            else:
+                kept.append(line)
+        return kept if not fence else until_heading(False)
+
+    return "\n".join(until_heading(True)).strip()
 
 
 def gate_hold(pr: Pr) -> str | None:
