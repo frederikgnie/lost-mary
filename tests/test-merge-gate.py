@@ -12,7 +12,9 @@ Usage: python tests/test-merge-gate.py
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -475,43 +477,105 @@ check("gate: ... a template inside an HTML comment is no section", held is not N
 PR["body"] = ""
 
 
-def unnamed(shape: str, history: str = T_OWN) -> tuple[str | None, list[list[str]]]:
+GIT_CALLS: list[tuple[str, ...]] = []
+real_git = ps.git
+
+
+def counted_git(cwd: Path, *args: str) -> str | None:
+    GIT_CALLS.append(args)
+    return real_git(cwd, *args)
+
+
+ps.git = counted_git
+
+
+def unnamed(shape: str, history: str = T_OWN) -> tuple[str | None, list[list[str]], str]:
+    """The verdict, the `gh pr view` calls (the --json fields left out) and the guard's stderr."""
     ps.PATCHES.clear()
     GH_CALLS.clear()
-    held, _ = guard.merge_verdict(shape, history, "", str(REPO), False, "auto")
-    return held, [c[:4] for c in GH_CALLS if c[:2] == ["pr", "view"]]
+    GIT_CALLS.clear()
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        held, _ = guard.merge_verdict(shape, history, "", str(REPO), False, "auto")
+    views = [c for c in GH_CALLS if c[:2] == ["pr", "view"]]
+    return held, [c[: c.index("--json")] + c[c.index("--json") + 2 :] for c in views], err.getvalue()
 
 
-for shape, asked in (
-    ("gh pr merge --squash", ["pr", "view", "feat/gate", "--json"]),
-    ("gh pr merge feat/x --squash", ["pr", "view", "feat/x", "--json"]),
-    (f"GH_REPO={LM} gh pr merge --squash", ["pr", "view", "feat/gate", "--json"]),
+for shape, asked, gits in (
+    ("gh pr merge --squash", ["pr", "view"], 0),
+    ("gh pr merge feat/x --squash", ["pr", "view", "feat/x"], 0),
+    (f"GH_REPO={LM} gh pr merge --squash", ["pr", "view", "feat/gate", "-R", LM], 1),
 ):
-    held, calls = unnamed(shape)
+    held, calls, _ = unnamed(shape)
     check(
-        f"gate: `{shape}` (no PR number) on its own review -> still held, gh asked by name",
-        held is not None and "loosens-gate" in held and calls == [asked],
-        f"{held} {calls}",
+        f"gate: `{shape}` (no PR number) on its own review -> still held, gh asked {asked[2:]}",
+        held is not None and "loosens-gate" in held and calls == [asked] and len(GIT_CALLS) == gits,
+        f"{held} {calls} {GIT_CALLS}",
     )
-held, calls = unnamed('gh pr merge "$PR" --squash')
+git("switch", "-q", "--detach")
+held, calls, err = unnamed(f"GH_REPO={LM} gh pr merge --squash")
 check(
-    "gate: ... a PR named by a variable -> gh not asked, its own review decides", held is None and not calls, str(calls)
+    "gate: ... GH_REPO on a detached HEAD -> a notice, gh not asked, its own review decides",
+    held is None and not calls and "git cannot say which branch" in err,
+    f"{held} {calls} {err}",
 )
-held, calls = unnamed(f"gh pr merge 41 -R {LM} --squash")
-check("gate: ... a literal PR takes the literal path only", held is not None and len(calls) == 1, str(calls))
+git("switch", "-q", "feat/gate")
+held, calls, _ = unnamed('gh pr merge "$PR" --squash')
+check(
+    "gate: ... a PR named by a variable -> neither gh nor git asked, its own review decides",
+    held is None and not calls and not GIT_CALLS,
+    f"{calls} {GIT_CALLS}",
+)
+held, calls, _ = unnamed(f"gh pr merge 41 -R {LM} --squash")
+check(
+    "gate: ... a literal PR takes the literal path only",
+    held is not None and calls == [["pr", "view", "41", "-R", LM]] and not GIT_CALLS,
+    f"{calls} {GIT_CALLS}",
+)
 GH_DOWN[0] = True
-held, calls = unnamed("gh pr merge --squash")
-check("gate: ... gh cannot answer -> a notice, no hold: its own review decides", held is None and len(calls) == 1)
-held, calls = unnamed("gh pr merge --squash", T_NONE)
+held, calls, err = unnamed("gh pr merge --squash")
+check(
+    "gate: ... gh cannot answer -> a notice, no hold: its own review decides",
+    held is None and len(calls) == 1 and "gh cannot say which PR" in err,
+    err,
+)
+held, calls, _ = unnamed("gh pr merge --squash", T_NONE)
 check("gate: ... and without that review it is held as before", held is not None and "loosens-gate" not in held)
 GH_DOWN[0] = False
 os.environ["LOST_MARY_NO_GH"] = "1"
-held, calls = unnamed("gh pr merge --squash")
+held, calls, _ = unnamed("gh pr merge --squash")
 check("gate: ... LOST_MARY_NO_GH=1 -> gh not asked", held is None and not GH_CALLS, str(GH_CALLS))
 del os.environ["LOST_MARY_NO_GH"]
 PR["labels"] = []
-held, _ = unnamed("gh pr merge --squash")
+held, _, _ = unnamed("gh pr merge --squash")
 check("gate: ... and without the label, its own review lets it through as before", held is None, str(held))
+ps.git = real_git
+
+# A pr-state.py that raises on import: a notice, and the session's own review decides (main skipped the whole check).
+BROKEN = TMP / "broken"
+BROKEN.mkdir()
+(BROKEN / "pr-state.py").write_text("raise RuntimeError('broken on purpose')\n", encoding="utf-8")
+saved_file = guard.__file__
+guard.__file__, guard.PR_STATE = str(BROKEN / "guard-shared-checkouts.py"), None
+verdicts = []
+for history in (T_NONE, T_OWN):
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        verdicts.append(
+            (
+                guard.merge_verdict(f"gh pr merge 41 -R {LM} --squash", history, "", str(REPO), False, "auto"),
+                err.getvalue(),
+            )
+        )
+guard.__file__, guard.PR_STATE = saved_file, ps
+sys.modules["pr_state"] = ps
+(none_held, _), none_err = verdicts[0]
+(own_held, _), _ = verdicts[1]
+check(
+    "guard: a pr-state.py that fails to load -> a notice; unreviewed held, its own review lets it through",
+    "cannot load" in none_err and "RuntimeError" in none_err and none_held is not None and own_held is None,
+    f"{none_held} | {own_held} | {none_err}",
+)
 
 
 # === 3. The heuristic on real diffs =============================================================================

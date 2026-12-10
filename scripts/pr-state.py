@@ -211,9 +211,9 @@ def drain_notes() -> list[str]:
 
 def view(number: str, repo: str | None = None, cwd: str | None = None) -> Pr | None:
     """PR `number` (of `repo`, else of the repository gh finds from `cwd`), or None when gh cannot say. `number`
-    may also be a branch name."""
+    may also be a branch name, or "" for the PR of the branch checked out in `cwd`."""
     fields = "number,url,headRefOid,headRefName,baseRefName,state,labels,body,changedFiles"
-    args = ["pr", "view", number, "--json", fields]
+    args = ["pr", "view", *([number] if number else []), "--json", fields]
     data = GH([*args, "-R", repo] if repo else args, cwd)
     if not isinstance(data, dict):
         return None
@@ -657,7 +657,7 @@ def git(cwd: Path, *args: str) -> str | None:
             errors="replace",
             timeout=left,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):  # ValueError: a NUL in a path
         return None
     return done.stdout.strip() if done.returncode == 0 else None
 

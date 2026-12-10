@@ -2032,15 +2032,20 @@ def check_merge(
 def unnamed_gate(module: Any, tokens: list[str], native: str) -> str | None:
     """The `loosens-gate` hold for a merge naming no literal PR - no argument (the branch's PR) or a branch name:
     gh is asked which PR that is, in the directory the merge runs in, for its label and body only - a review stamp
-    still covers a literal PR alone. No argument names the branch checked out there, read with git and passed to
-    gh by name (`gh pr view -R <r>` with no argument is refused, while `GH_REPO=<r> gh pr merge` runs). A variable
-    or substitution names nothing gh can be asked about now, and an answer gh or git cannot give is a notice, not
-    a hold: the session's own review is what such a merge rests on."""
+    still covers a literal PR alone. No argument and no repository: gh's own lookup, as the merge's (the branch's
+    upstream, not its local name). No argument with GH_REPO: the branch checked out there, read with git and named
+    (`gh pr view -R <r>` with no argument is refused, while `GH_REPO=<r> gh pr merge` runs). A variable or
+    substitution names nothing gh can be asked about now, and an answer gh or git cannot give is a notice, not a
+    hold: the session's own review is what such a merge rests on."""
     repo, ref = merge_ref(tokens)
     if re.search(r"[$`{%]", repo + ref):
         return None
-    ref = ref or (module.git(Path(native), "branch", "--show-current") or "").strip()
-    pr = module.view(ref, repo or None, native) if ref else None
+    if repo and not ref:
+        ref = (module.git(Path(native), "branch", "--show-current") or "").strip()
+        if not ref:
+            notice("git cannot say which branch this merge's PR is on - its `loosens-gate` label was not checked")
+            return None
+    pr = module.view(ref, repo or None, native)
     for note in module.drain_notes():
         notice(note)
     if pr is None:
