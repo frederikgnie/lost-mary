@@ -15,11 +15,13 @@ pointer, so it resolves by construction and needs no audit.
 What it cannot see: the model's thinking is mostly not kept in the transcript (observed 2.1.341: 4 of 42
 thinking blocks non-empty, 667 characters in all), so a reason that never reached the visible text is lost.
 
-Measured 2026-12-10 on three real lead sessions (6.4, 13.5 and 5.8 MB), against 203 decisions labelled blind by
-read-only agents from a condensed dump: the full trail (the default) holds 195 of them (96%) within three
-transcript lines, at 46, 134 and 43 kB - about 1% of the transcript. The labellers found the reason stated in
-visible text for 170 of 203. `--glance` keeps prompts, calls and tagged words (Assumption:, the closing line,
-"instead of", "dropping"...) and drops untagged words: 97 of 203 (48%), and 39% of its items sit at a decision.
+Measured 2026-12-10 (at dd0eec8) on three real lead sessions (6.4, 13.5 and 5.8 MB), against 203 decisions
+labelled blind by read-only agents from a condensed dump: the full trail (the default) holds 195 of them (96%)
+within three transcript lines, at 46, 134 and 43 kB - about 1% of the transcript. Later fixes only add items
+(bounces stored as meta records, every call in a chain), so coverage can only hold or rise; the sizes and the 39%
+are of dd0eec8. The labellers found the reason stated in visible text for 170 of 203. `--glance` keeps prompts,
+calls and tagged words (Assumption:, the closing line, "instead of", "dropping"...) and drops untagged words:
+97 of 203 (48%), and 39% of its items sit at a decision.
 The transcripts are private, so the labels and the scoring are not in this repository.
 A hand-written log was built and dropped the same day: it cost one tool call per row, its audit had false passes
 a review found in an afternoon, and on the session that wrote it the trail held 6 of its 9 rows anyway.
@@ -84,9 +86,9 @@ SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
 # A verb at the start of a shell segment, after any `NAME=value` prefixes - a value may be `$(...)` or quoted, as in
 # the /pr skill's `GH_TOKEN=$(gh auth token -u <login>) gh pr create`.
 ASSIGNMENT = r"""[A-Za-z_]\w*=(?:\$\([^)]*\)|"[^"]*"|'[^']*'|\S*)\s+"""
-SEGMENT = r"(?:^|[;&|(\n]\s*|\bthen\s+|\bdo\s+)(?:" + ASSIGNMENT + r")*"
-# `git -C "<path>"`: the scrubbed path is a quoted run of spaces, so a bare \S+ would stop at its opening quote
-GIT = r"""git(?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+))*\s+"""
+SEGMENT = r"(?:^\s*|[;&|(\n]\s*|\bthen\s+|\bdo\s+)(?:" + ASSIGNMENT + r")*"
+# `git -C "<path>"`, `-c k="a b"`: a scrubbed quote is a run of spaces, so a value is unquoted text and quoted strings
+GIT = r"""git(?:\s+-[Cc]\s+(?:[^\s"']|"[^"]*"|'[^']*')+)*\s+"""
 GIT_COMMIT = re.compile(SEGMENT + GIT + r"commit\b")
 HEREDOC = re.compile(r"""<<-?\s*['"]?\w+['"]?[^\n]*\n\s*([^\n]*)""")
 COMMIT_M = re.compile(r"""(?:\s-[a-z]*m|--message)[=\s]+(?:@['"]\s*\n\s*([^\n]*)|"([^"]*)"|'([^']*)'|(\S+))""")
@@ -102,16 +104,22 @@ SKIP_PROMPT = re.compile(
     r"^\s*<(task-notification|local-command|system-reminder|command-stdout|bash-input|bash-stdout|bash-stderr)",
     re.IGNORECASE,
 )
-BOUNCE = "Stop hook feedback"
+# a Stop-hook bounce, in the shape friction.py and no-punt.py trust: the header, then `[<command>]: `
+BOUNCE = re.compile(r"\s*\w+ hook feedback:\s*\n\[[^\]\n]*\]: ")
 ANSWERED_TOOLS = frozenset({"AskUserQuestion", "ExitPlanMode"})  # their result is the user's answer
 # A call the user refused, or cancelled with no reason: the marker opens the result (a test run that prints it is
 # not a refusal); any reason follows "the user said:". Tool and classifier denials are not the user's words.
 REFUSED = ("The user doesn't want to proceed", "The user doesn't want to take this action right now")
-HEREDOC_BODY = re.compile(r"""(<<-?\s*['"]?(\w+)['"]?[^\n]*\n)(.*?)(?=\n\s*\2\b|\Z)""", re.DOTALL)
-HERE_STRING = re.compile(r"""(@['"])(.*?)(?=['"]@|\Z)""", re.DOTALL)
-# Quoted text, or a `#` comment to the end of its line; one left-to-right pass, so a `#` inside quotes stays text
-# and an apostrophe inside a comment opens no quote.
-QUOTED = re.compile(r""""(?:[^"\\]|\\.)*"|'[^']*'|(?<![^\s;&|(])#[^\n]*""")
+# What scrub() blanks, in one left-to-right pass so whichever opens first wins: a `<<EOF` inside a comment or a
+# quote opens no heredoc, a `#` inside quotes stays text, an apostrophe inside a comment or a heredoc body opens no
+# quote. A heredoc's or here-string's opener is kept; PowerShell has no backslash escape.
+HEREDOC_BODY = r"""(?P<hd_open><<-?\s*['"]?(?P<tag>\w+)['"]?[^\n]*\n)(?P<hd_body>.*?)(?=\n\s*(?P=tag)\b|\Z)"""
+HERE_STRING = r"""(?P<hs_open>@['"])(?P<hs_body>.*?)(?=['"]@|\Z)"""
+COMMENT = r"""<\#.*?\#>|(?<![^\s;&|(])\#[^\n]*"""
+QUOTED = re.compile(r""""(?:[^"\\]|\\.)*"|'[^']*'|""" + COMMENT, re.DOTALL)
+QUOTED_PS = re.compile(r""""[^"]*"|'[^']*'|""" + COMMENT, re.DOTALL)
+BLANKED = re.compile(f"{HEREDOC_BODY}|{HERE_STRING}|{QUOTED.pattern}", re.DOTALL)
+BLANKED_PS = re.compile(f"{HEREDOC_BODY}|{HERE_STRING}|{QUOTED_PS.pattern}", re.DOTALL)
 SEPARATOR = re.compile(r"&&|\|\||[;|\n]")
 KIND_RANK = {"close": 0, "assumption": 1, "done-means": 2, "override": 3, "drop": 4, "decision": 5}
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL | re.IGNORECASE)
@@ -178,7 +186,7 @@ def prompt_text(record: dict[str, Any]) -> str:
         return f"from session {origin.get('name') or origin.get('from') or '?'}: {origin['body']}"  # 2.1.341 shape
     message = record.get("message")
     content = message.get("content") if isinstance(message, dict) else None
-    if isinstance(content, str) and content.lstrip().startswith(BOUNCE):
+    if isinstance(content, str) and BOUNCE.match(content):
         return content  # a Stop-hook bounce is written as a meta record (observed 2.1.341)
     if record.get("isMeta") or record.get("isCompactSummary"):
         return ""
@@ -192,28 +200,25 @@ def prompt_text(record: dict[str, Any]) -> str:
     return "" if not text.strip() or SKIP_PROMPT.match(text) else text
 
 
-def blank(match: re.Match[str], keep: tuple[int, ...]) -> str:
-    """The match with every group not in `keep` replaced by spaces of the same length: indices stay valid."""
-    out = match.group(0)
-    for group in range(1, (match.lastindex or 0) + 1):
-        if group in keep or match.group(group) is None:
-            continue
-        a, b = match.start(group) - match.start(0), match.end(group) - match.start(0)
-        out = out[:a] + " " * (b - a) + out[b:]
-    return out
-
-
-def scrub(command: str) -> str:
+def scrub(command: str, powershell: bool = False) -> str:
     """The command with heredoc bodies, here-strings and quoted text blanked to spaces, same length: a commit
     message or an echo that names `gh pr create` is not a call of it."""
-    command = HEREDOC_BODY.sub(lambda m: blank(m, (1, 2)), command)
-    command = HERE_STRING.sub(lambda m: blank(m, (1,)), command)
-    return QUOTED.sub(lambda m: unquote(m.group(0)), command)
+    quoted = QUOTED_PS if powershell else QUOTED
+
+    def one(match: re.Match[str]) -> str:
+        if match.group("hd_open") is not None:  # the opener's own line can quote too; its body is all blank
+            opener = quoted.sub(lambda q: unquote(q.group(0)), match.group("hd_open"))
+            return opener + " " * len(match.group("hd_body"))
+        if match.group("hs_open") is not None:
+            return match.group("hs_open") + " " * len(match.group("hs_body"))
+        return unquote(match.group(0))
+
+    return (BLANKED_PS if powershell else BLANKED).sub(one, command)
 
 
 def unquote(text: str) -> str:
     """A comment blanked whole; a quoted string blanked inside its quotes."""
-    if text.startswith("#") or len(text) < 2:
+    if text.startswith(("#", "<#")) or len(text) < 2:
         return " " * len(text)
     return text[0] + " " * (len(text) - 2) + text[-1]
 
@@ -226,7 +231,8 @@ def commit_subject(command: str, scrubbed: str, start: int) -> str:
     stop = SEPARATOR.search(scrubbed, start)
     end = stop.start() if stop else len(command)
     match = COMMIT_M.search(command, start)
-    if match and match.start() < end:
+    flag = match.start() + len(match.group(0)) - len(match.group(0).lstrip()) if match else 0
+    if match and match.start() < end and scrubbed[flag] == command[flag]:  # not a blanked comment or quote
         value = next((g for g in match.groups() if g is not None), "")
         if value and not value.startswith("$("):
             return value.splitlines()[0] if value.strip() else "commit"
@@ -234,6 +240,12 @@ def commit_subject(command: str, scrubbed: str, start: int) -> str:
     if heredoc and heredoc.start() < end:  # `-F - <<EOF` and `-m "$(cat <<EOF` both open inside the segment
         return heredoc.group(1) if heredoc.group(1).strip() else "commit"
     return "commit"
+
+
+def segment(command: str, scrubbed: str, match: re.Match[str]) -> str:
+    """The call from its verb to the end of its own shell segment: another segment's `NAME=value` is not shown."""
+    stop = SEPARATOR.search(scrubbed, match.end())
+    return clean(command[match.start("verb") : stop.start() if stop else len(command)], 160)
 
 
 def tool_items(name: str, tool_input: dict[str, Any]) -> list[tuple[str, str]]:
@@ -258,15 +270,15 @@ def tool_items(name: str, tool_input: dict[str, Any]) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     if name in SHELL_TOOLS:
         command = str(tool_input.get("command", ""))
-        scrubbed = scrub(command)
+        scrubbed = scrub(command, powershell=name == "PowerShell")
         # every call in a chain, each from its verb: a `NAME=value` prefix may hold a token
         hits: list[tuple[int, str, str]] = []
         for m in GIT_COMMIT.finditer(scrubbed):
             hits.append((m.end(), "commit", commit_subject(command, scrubbed, m.end())))
         for m in PR_CALL.finditer(scrubbed):
-            hits.append((m.start("verb"), "pr", f"gh pr {m.group(2)}: {clean(command[m.start('verb') :], 160)}"))
+            hits.append((m.start("verb"), "pr", f"gh pr {m.group(2)}: {segment(command, scrubbed, m)}"))
         for m in REVERT_CALL.finditer(scrubbed):
-            hits.append((m.start("verb"), "revert", clean(command[m.start("verb") :], 160)))
+            hits.append((m.start("verb"), "revert", segment(command, scrubbed, m)))
         found = [(kind, what) for _, kind, what in sorted(hits, key=lambda hit: hit[0])]
     return found
 
@@ -330,7 +342,7 @@ def extract(path: Path) -> list[Item]:
             if text:
                 if is_peer(record):  # another session or a subagent's hand-back, not the user typing
                     kind = "peer"
-                elif text.lstrip().startswith(BOUNCE):
+                elif BOUNCE.match(text):
                     kind = "bounce"
                 else:
                     kind = "steer"

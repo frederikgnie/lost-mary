@@ -197,10 +197,26 @@ script: list[tuple[str, dict[str, Any] | str]] = [
             ]
         ),
     ),
+    ("pr-chain-secret", bash("gh pr create --fill && GH_TOKEN=ghp_LATERSECRET gh pr merge --squash")),
+    ("meta-not-bounce", user("Stop hook feedback was ignored by the harness", isMeta=True)),
+    (
+        "ps-block-comment",
+        said(tool("PowerShell", command="<# reviewer's note #> git commit -m 'Block comment subject'")),
+    ),
+    ("ps-backslash", said(tool("PowerShell", command='git -C "C:\\repo\\" commit -m "PowerShell path subject"'))),
+    ("dash-c-config", bash('git -c user.name="A B" commit -m "Config subject"')),
+    ("m-in-comment", bash("git commit --no-edit # see -m flag")),
+    ("heredoc-in-comment", bash("# avoid <<EOF here\ngit commit -m 'After heredoc comment'")),
+    ("heredoc-in-quote", bash('echo "x <<EOF"\ngit commit -m "After heredoc quote"')),
+    (
+        "apostrophe-in-heredoc",
+        bash("cat > n.md <<'EOF'\nthe reviewer's note\nEOF\ngit commit -m 'After apostrophe body'"),
+    ),
     ("truncated", '{"type":"user","message":{"content":"cut'),
     ("not-a-dict", "[1, 2]"),
     ("a-string", '"x"'),
     ("message-null", {"type": "user", "timestamp": TS, "message": None}),
+    # not a shape Claude Code writes for the lead's words: skipped, not read
     ("content-string", {"type": "assistant", "timestamp": TS, "message": {"content": "Assumption: a string body"}}),
     ("block-not-dict", {"type": "assistant", "timestamp": TS, "message": {"content": ["text", 3, None]}}),
     ("close", said(text("Pushed.\n\nDONE: pytest -q tests/test_cache.py -> 4 passed"))),
@@ -423,6 +439,35 @@ try:
         at.get(lines["refusal-no-reason"], {}).get("what") == "refused a call"
         and at.get(lines["cancel"], {}).get("what") == "refused a call",
         (at.get(lines["refusal-no-reason"]), at.get(lines["cancel"])),
+    )
+    check(
+        "a pr's text ends at its own segment: a later segment's NAME=value is not shown",
+        not any("LATERSECRET" in i["what"] for i in items if i["line"] == lines["pr-chain-secret"])
+        and len([i for i in items if i["line"] == lines["pr-chain-secret"]]) == 2,
+        [i for i in items if i["line"] == lines["pr-chain-secret"]],
+    )
+    check(
+        "a meta record that only opens like a bounce is not a prompt",
+        kind_at("meta-not-bounce") is None,
+        at.get(lines["meta-not-bounce"]),
+    )
+    check(
+        "PowerShell: a block comment and a backslash before a quote hide no commit",
+        [at.get(lines[n], {}).get("what") for n in ("ps-block-comment", "ps-backslash")]
+        == ["Block comment subject", "PowerShell path subject"],
+        [at.get(lines[n]) for n in ("ps-block-comment", "ps-backslash")],
+    )
+    check(
+        'git -c key="a b" commit is a commit; an -m inside a comment is no subject',
+        at.get(lines["dash-c-config"], {}).get("what") == "Config subject"
+        and at.get(lines["m-in-comment"], {}).get("what") == "commit",
+        [at.get(lines[n]) for n in ("dash-c-config", "m-in-comment")],
+    )
+    check(
+        "a <<EOF in a comment or a quote opens no heredoc; an apostrophe in a heredoc body opens no quote",
+        [at.get(lines[n], {}).get("what") for n in ("heredoc-in-comment", "heredoc-in-quote", "apostrophe-in-heredoc")]
+        == ["After heredoc comment", "After heredoc quote", "After apostrophe body"],
+        [at.get(lines[n]) for n in ("heredoc-in-comment", "heredoc-in-quote", "apostrophe-in-heredoc")],
     )
     check(
         "malformed records are skipped and the run goes on",
