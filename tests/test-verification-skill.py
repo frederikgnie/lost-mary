@@ -377,6 +377,72 @@ finally:
 result = vs.install_check(root, Path(sys.executable), {"id": "x", "kind": "cli", "module": "gone", "source": "gone"})
 check("install: a target whose source file is missing is skipped, not failed", result is None, str(result))
 
+MAIN_GUARD = "if __name__ == '__main__':\n    main()\n"
+
+# --- review round 2: constructed apps another module imports stay entry points ------------------------------
+
+root = TMP / "dashindex"
+write(root, "app.py", "from dash import Dash\napp = Dash(__name__)\n")
+write(
+    root,
+    "index.py",
+    "from dash import Input, Output, html\nfrom app import app\n"
+    "app.layout = html.Div(id='out')\n\n@app.callback(Output('out', 'children'), Input('out', 'id'))\n"
+    "def show(x):\n    return x\n\nif __name__ == '__main__':\n    app.run()\n",
+)
+board = {e.id: e for e in vs.scan(root)}.get("dashboard-app")
+check(
+    "a Dash app.py run by index.py is a dashboard launched through index.py",
+    bool(board) and board.launch == "python -m index" and "component Div#out" in board.surface,
+    str(board and (board.launch, board.surface)),
+)
+
+root = TMP / "apimain"
+write(root, "api.py", "from fastapi import FastAPI\napi = FastAPI()\n\n@api.get('/health')\ndef health():\n    pass\n")
+write(root, "main.py", "import uvicorn\nfrom api import api\n\nif __name__ == '__main__':\n    uvicorn.run(api)\n")
+svc = {e.id: e for e in vs.scan(root)}.get("service-api")
+check(
+    "a FastAPI app main.py imports is still a service with its routes",
+    bool(svc) and "route GET /health" in svc.surface,
+    str(svc and svc.surface),
+)
+
+root = TMP / "stguard"
+write(root, "board.py", "import streamlit as st\n\ndef main():\n    st.button('Go')\n\n" + MAIN_GUARD)
+st_board = {e.id: e for e in vs.scan(root)}.get("dashboard-board")
+check(
+    "a Streamlit app with a main guard around its widgets runs under streamlit run",
+    bool(st_board) and st_board.launch.startswith("streamlit run board.py"),
+    str(st_board and st_board.launch),
+)
+
+root = TMP / "flatapp"
+write(root, "flatpkg/__init__.py", "")
+write(root, "flatpkg/main.py", "from fastapi import FastAPI\napp = FastAPI()\n")
+flat = {e.id: e for e in vs.scan(root)}.get("service-main")
+old = os.environ.pop("PYTHONPATH", None)
+try:
+    result = vs.install_check(root, Path(sys.executable), vs.asdict(flat)) if flat else None
+    check(
+        "install: an uninstalled `uv init` app launched from its root is OK, not 'not importable'",
+        bool(result) and result[0] == "OK",
+        str(result),
+    )
+finally:
+    if old is not None:
+        os.environ["PYTHONPATH"] = old
+
+root = make_project("readme-gone")
+run(vs.scaffold, root, "pf", False)
+skill = root / ".claude/skills/verify-pf"
+(skill / "references/features/README.md").unlink()
+rc, out = run(vs.refresh, root, skill)
+check(
+    "refresh regenerates a deleted features index instead of stopping",
+    rc == 0 and (skill / "references/features/README.md").is_file(),
+    out,
+)
+
 root = make_project("markers")
 dest = TMP / "elsewhere" / "verify-pf"
 code, out = run(vs.scaffold, root, "pf", False, dest)

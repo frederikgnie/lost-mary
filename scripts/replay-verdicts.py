@@ -28,6 +28,11 @@ HERE = Path(__file__).resolve().parent
 EVIDENCE = HERE / "check-evidence.py"
 
 
+def _message_id(record: dict[str, Any]) -> object:
+    message = record.get("message")
+    return message.get("id") if isinstance(message, dict) else None
+
+
 def load(path: Path, name: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
@@ -54,7 +59,8 @@ def baseline_module(ref: str, tmp: Path) -> ModuleType:
 def message_text(records: list[dict[str, Any]]) -> str:
     parts: list[str] = []
     for record in records:
-        content = record.get("message", {}).get("content")
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
         for item in content if isinstance(content, list) else []:
             if not isinstance(item, dict):
                 continue
@@ -80,7 +86,7 @@ def reports(ce: ModuleType, path: Path) -> list[tuple[int, str]]:
             continue
         mid = message.get("id")
         j = i + 1
-        while j < len(records) and mid and records[j].get("message", {}).get("id") == mid:
+        while j < len(records) and mid and _message_id(records[j]) == mid:
             j += 1
         text = message_text(records[i:j])
         if "VERDICT" in text.upper():

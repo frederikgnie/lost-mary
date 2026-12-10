@@ -252,6 +252,11 @@ def _imports(facts: FileFacts, package: str) -> bool:
     return any(name == package or name.startswith(f"{package}.") for name in facts.imports)
 
 
+def _constructed_apps(facts: FileFacts) -> dict[str, str]:
+    """The apps a constructor call made, without the Streamlit and Panel module stand-ins read_facts adds."""
+    return {v: fw for v, fw in facts.apps.items() if (v, fw) not in {("st", "streamlit"), ("pn", "panel")}}
+
+
 def _read_decorators(node: ast.FunctionDef | ast.AsyncFunctionDef, facts: FileFacts) -> None:
     for decorator in node.decorator_list:
         call = decorator if isinstance(decorator, ast.Call) else None
@@ -411,8 +416,9 @@ def _ui_surface(facts: FileFacts) -> list[str]:
 
 def scan(root: Path) -> list[Entry]:
     root = root.resolve()
-    if root == Path.home().resolve():
-        raise SystemExit("scan: refusing to treat the home directory as a project root; pass the project path")
+    home = Path.home().resolve()
+    if root == home or root in home.parents:
+        raise SystemExit("scan: refusing to walk the home directory or one above it; pass the project path")
     runner = _runner(root)
     all_facts = [facts for path in python_files(root) if (facts := read_facts(path, root)) is not None]
     by_module = {facts.module: facts for facts in all_facts if facts.module}
@@ -465,7 +471,15 @@ def scan(root: Path) -> list[Entry]:
     components: list[FileFacts] = []  # UI pieces another project module imports: tabs, pages, routers
     for facts in all_facts:
         frameworks = set(facts.apps.values())
-        if facts.apps and not facts.has_main and facts.rel in imported_by:
+        # Only a file whose sole "app" is the Streamlit or Panel module (a tab, a page) is a piece: a constructed
+        # app (`app = Dash()`, `api = FastAPI()`) another module imports and runs is still the entry point.
+        if (
+            facts.apps
+            and not _constructed_apps(facts)
+            and not facts.has_main
+            and facts.rel in imported_by
+            and not facts.servable
+        ):
             components.append(facts)
             continue
         service_fw = next((fw for fw in ("fastapi", "flask", "starlette") if fw in frameworks), None)
@@ -545,12 +559,23 @@ def scan(root: Path) -> list[Entry]:
         homes = owners(piece) or ({dashboards[0][0].rel} if len(dashboards) == 1 else set())
         for home in homes:
             attached.setdefault(home, []).extend(_ui_surface(piece))
+    by_rel = {f.rel: f for f in all_facts}
     for facts, framework in dashboards:
         port = facts.ports[0] if facts.ports else DEFAULT_PORTS[framework]
-        if framework == "streamlit" and not facts.has_main:
+        # Streamlit runs a script as __main__, so a main guard around st.* calls is no launcher of its own; only
+        # a file that starts the server itself (streamlit.web) or draws nothing runs as a module.
+        own_launcher = facts.has_main and (
+            framework != "streamlit" or _imports(facts, "streamlit.web") or not (facts.widgets or facts.callbacks)
+        )
+        # `app = Dash()` in app.py, run by `index.py` under its main guard: launch the runner.
+        runners = sorted(r for r in imported_by.get(facts.rel, set()) if by_rel[r].has_main)
+        if framework == "streamlit" and not own_launcher:
             launch = f"{runner}streamlit run {facts.rel} --server.port {port} --server.headless true"
         elif framework == "panel" and not facts.has_main:
             launch = f"{runner}panel serve {facts.rel} --port {port}"
+        elif not facts.has_main and len(runners) == 1:
+            importer = by_rel[runners[0]]
+            launch = f"{runner}python -m {importer.module}" if importer.module else f"{runner}python {importer.rel}"
         elif facts.module:
             launch = f"{runner}python -m {facts.module}"
         else:
@@ -881,9 +906,12 @@ def install_check(root: Path, python: Path, entry: dict[str, Any]) -> tuple[str,
     source = (root / entry["source"]).resolve()
     if not source.is_file():
         return None  # a console-script target the scan did not find: nothing to compare
-    # Run from outside the project: with cwd=root, `python -c` puts the root first on sys.path and a flat-layout
-    # package would be found in the tree while the console script runs a stale installed copy.
+    # Probe from where the entry really imports. A console script runs without the root on sys.path, so its
+    # probe runs from an empty cwd: with cwd=root a flat-layout package would be found in the tree while the
+    # script runs a stale installed copy. Everything else (`python -m`, uvicorn, streamlit) launches from the
+    # root, which an uninstalled `uv init` app relies on, so its probe runs there.
     probe = "import importlib.util,sys\ns=importlib.util.find_spec(sys.argv[1])\nprint(s.origin if s else '')"
+    console_script = str(entry.get("detected_by", "")).startswith("pyproject")
     try:
         with tempfile.TemporaryDirectory() as empty:  # an empty cwd: nothing there can shadow the module
             out = subprocess.run(
@@ -891,7 +919,7 @@ def install_check(root: Path, python: Path, entry: dict[str, Any]) -> tuple[str,
                 capture_output=True,
                 text=True,
                 timeout=60,
-                cwd=empty,
+                cwd=empty if console_script else root,
                 stdin=subprocess.DEVNULL,
                 check=False,
             )
@@ -1039,6 +1067,9 @@ def refresh(root: Path, skill_dir: Path) -> int:
         (features / "README.md", INDEX_BEGIN, INDEX_END, index_block(entries)),
         (skill_dir / "SKILL.md", TABLE_BEGIN, TABLE_END, entry_table(entries)),
     ):
+        if not target.is_file() and target.name == "README.md":
+            writes.append((target, readme(entries), "added   README.md (the index was missing)"))
+            continue
         text = _replace_block(target.read_text(encoding="utf-8"), begin, end, block) if target.is_file() else None
         if text is None:
             broken.append(target.name)
