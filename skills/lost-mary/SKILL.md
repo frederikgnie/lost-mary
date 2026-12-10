@@ -164,6 +164,15 @@ return the checkout to its home branch, the default one or the one the guard's
 guard lets that one switch through a shared checkout
 when the branch is merged and no tracked file is changed).
 
+## Taking over another session's work
+
+Read its decision trail before its transcript:
+`<python> ~/.claude/agent-library/scripts/trail.py <its transcript>` (or
+`--session <id>`) - every prompt, every block of its words and the calls that
+acted on a choice, numbered by transcript line, about 1% of the transcript's
+size; `--glance` to drop the untagged words. Nothing to write for it: say why
+in your visible text when you choose, as you would anyway.
+
 ## Task
 
 $ARGUMENTS

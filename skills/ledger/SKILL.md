@@ -21,3 +21,7 @@ The ledger lives in `~/.claude/agent-library/ledger/<project>/`, one file per
 subagent stop and per lead turn that changed something. `--latest` picks the
 most recently active project - normally the one this session runs in. Empty
 output means no agent has recorded anything for this project yet.
+
+The ledger is the *what*. A session's reasons are in its transcript; to read
+them without the whole transcript:
+`<python> ~/.claude/agent-library/scripts/trail.py --session <id>`.

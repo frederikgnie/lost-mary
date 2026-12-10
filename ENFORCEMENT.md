@@ -85,3 +85,12 @@ only `global-CLAUDE.md`, the read-only roles and `hook only` (`SOURCES` in
   in the lead's own words, intent not echo. Enforcer: judgment. `scripts/no-punt.py`
   quotes the user's own words back in a bounce ("The task for this turn"), which
   reminds but does not check the restatement.
+- **Taking over another session's work** (`skills/lost-mary/SKILL.md`, Taking
+  over): read its decision trail before its transcript. Enforcer: judgment -
+  nothing makes a successor run it. There is no writing duty to enforce: the
+  trail is extracted by `scripts/trail.py` from the transcript, so every item's
+  pointer (its transcript line) resolves by construction. Proof of the
+  extraction: `tests/test-trail.py::a decision stated only in plain words is in the full trail`;
+  `tests/test-trail.py::a heredoc that only mentions git commit is no commit`.
+  A hand-written, audited decision log (Lauren Tan's show-me-your-work) was
+  built and dropped on 2026-12-10: see the numbers in `scripts/trail.py`.
