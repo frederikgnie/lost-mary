@@ -280,7 +280,7 @@ for event, script in (("PostToolUse", "pycheck.py"), ("SubagentStop", "check-evi
             print(f"DRIFT {event} still references a v1 hook script")
         elif script == "prune-worktrees.py" and "--hook" not in cmd:
             print(f"DRIFT {event} runs {script} without --hook - the starting session's own worktree is not protected")
-        elif script == "inflight.py" and not cmd.rstrip().endswith(" " + ("stop" if event == "Stop" else "start")):
+        elif script == "inflight.py" and not cmd.rstrip().rstrip("\"'").endswith(("stop" if event == "Stop" else "start")):
             print(f"DRIFT {event} runs {script} without its mode ({'stop' if event == 'Stop' else 'start'})")
         else:
             print(f"OK {event} runs {script} (matcher {matcher!r})")

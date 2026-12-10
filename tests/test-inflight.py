@@ -314,7 +314,40 @@ check(
     not record_of(S_LATER) and not list(STATE.glob(f"inflight/*/{S_LATER}.md")),
     r.stderr,
 )
-check("a task listed as running with no IN FLIGHT line is still recorded", True)
+r = hook("stop", {**payload, "session_id": S_LATER, "transcript_path": str(other)})
+first = record_of(S_LATER)
+r = hook(
+    "stop",
+    {**payload, "session_id": S_LATER, "transcript_path": str(other), "last_assistant_message": "It is 3 o'clock."},
+)
+merged = record_of(S_LATER)
+merged_note = next(STATE.glob(f"inflight/*/{S_LATER}.md")).read_text(encoding="utf-8")
+check(
+    "a turn in between (no closing line, the task still runs) keeps the IN FLIGHT close's line, Left/Next and clock",
+    merged.get("left") == first.get("left")
+    and merged.get("recorded_at") == first.get("recorded_at")
+    and "line" in {i["id"] for i in merged.get("items", [])}
+    and "fix HIGH findings" in merged_note,
+    json.dumps(merged)[:600],
+)
+no_list = {k: v for k, v in payload.items() if k != "background_tasks"}
+r = hook("stop", {**no_list, "session_id": S_LATER, "transcript_path": str(other), "last_assistant_message": "ok"})
+check(
+    "no closing line and no task list (registry unreachable): the record stays as it was",
+    record_of(S_LATER).get("recorded_at") == first.get("recorded_at"),
+    r.stderr,
+)
+r = hook(
+    "stop",
+    {
+        **payload,
+        "session_id": S_LATER,
+        "transcript_path": str(other),
+        "last_assistant_message": "```\nIN FLIGHT: an example close\n```\n\nDONE: ran it",
+        "background_tasks": [],
+    },
+)
+check("an IN FLIGHT line inside a fence is an example; the turn closed DONE: record removed", not record_of(S_LATER))
 r = hook(
     "stop",
     {**payload, "session_id": S_LATER, "transcript_path": str(other), "last_assistant_message": "Started it."},
@@ -338,10 +371,10 @@ check("  -> and the next empty stop clears it", not record_of(S_LATER))
 
 # --- the dead fixture and the live fixture --------------------------------------------------------
 print("inflight.py start - a dead item is reported, a live one is left alone")
-# Dead: the owner is not in the session registry, its outputs were last written two hours ago.
+# Dead: the owner is not in the session registry, its outputs were last written before the record.
 rewrite(S_DEAD, recorded_at=time.time() - 3 * 3600)
-age(dead_bash, 2 * 3600)
-age(dead_agent, 2 * 3600)
+age(dead_bash, 4 * 3600)  # before the record: nothing it writes moved after the IN FLIGHT close
+age(dead_agent, 4 * 3600)
 # Live: owner registered with this test's own (running) pid, its output written just now.
 live_tasks = outputs / S_LIVE / "tasks"
 live_tasks.mkdir(parents=True)
@@ -366,7 +399,7 @@ out = r.stdout
 check("start exits 0", r.returncode == 0, r.stderr)
 check(
     "the dead fixture: DEAD, its session not running, with the age of its last side effect",
-    f"DEAD: shell {BASH_ID}" in out and "is no longer running" in out and "2h00m ago" in out,
+    f"DEAD: shell {BASH_ID}" in out and "is no longer running" in out and "4h00m ago" in out,
     out,
 )
 check("the dead fixture's resume note is surfaced", "fix HIGH findings" in out and "PR: #50" in out, out)
@@ -425,6 +458,17 @@ verdict, why = mod.judge(rec, {**line_item, "paths": []}, time.time(), set())
 check("a branch tip other than the recorded one reads as produced", verdict == "produced" and "feat/x" in why, why)
 verdict, _ = mod.judge(rec, {**line_item, "paths": [], "branches": {}}, time.time(), set())
 check("a line that names nothing observable stalls after its stuck-after time", verdict == "stalled", verdict)
+bash_item = next(i for i in rec["items"] if i["id"] == BASH_ID)
+fresh = TMP / "fresh.output"
+fresh.write_text("10/10 done\n", encoding="utf-8")
+verdict, why = mod.judge(rec, {**bash_item, "watch": [str(fresh)]}, time.time(), set())
+check(
+    "its session ended but it wrote output after the record: ENDED (read it), not DEAD (redo it)",
+    verdict == "ended" and str(fresh) in why,
+    why,
+)
+verdict, _ = mod.judge(rec, bash_item, time.time(), None)
+check("a registry that vouches for no one: never dead, the stuck-after clock decides", verdict == "stalled", verdict)
 
 r = hook("start", {"hook_event_name": "SessionStart", "session_id": S_LIVE, "cwd": str(REPO), "source": "compact"})
 check("compact: the session's own note is printed again", "Resume note - session " + S_LIVE in r.stdout, r.stdout)
@@ -438,6 +482,7 @@ check(
 # --- a later session's Stop tells the user ---------------------------------------------------------
 print("inflight.py stop - a later session's Stop reports dead work in systemMessage, never blocking")
 rewrite(S_DEAD, reported_to=[S_DEAD])
+register(S_LATER, os.getppid())  # a Stop's own session runs: the registry must list it to be trusted
 r = hook(
     "stop",
     {
@@ -462,6 +507,31 @@ check(
     '"decision"' not in r.stdout and "additionalContext" not in r.stdout,
 )
 
+r = hook(
+    "stop",
+    {"hook_event_name": "Stop", "session_id": S_LATER, "cwd": str(REPO), "last_assistant_message": "DONE: y"},
+)
+check("the Stop report is made once per session", r.returncode == 0 and not r.stdout.strip(), r.stdout)
+
+print("inflight.py - a registry it cannot trust never yields DEAD")
+aside = TMP / "sessions-aside"
+SESSIONS.rename(aside)
+S_FRESH = "55555555-eeee-4eee-8eee-000000000005"
+r = hook("start", {"hook_event_name": "SessionStart", "session_id": S_FRESH, "cwd": str(REPO), "source": "startup"})
+check(
+    "no registry: no DEAD or ENDED, the dead fixture reads STALLED",
+    "DEAD:" not in r.stdout and "ENDED:" not in r.stdout and f"STALLED: shell {BASH_ID}" in r.stdout,
+    r.stdout,
+)
+aside.rename(SESSIONS)
+S_OTHER = "66666666-ffff-4fff-8fff-000000000006"
+rewrite(S_DEAD, stop_told=[])
+r = hook(
+    "stop",
+    {"hook_event_name": "Stop", "session_id": S_OTHER, "cwd": str(REPO), "last_assistant_message": "DONE: z"},
+)
+check("a Stop whose own session the registry does not list: no DEAD either", "DEAD:" not in r.stdout, r.stdout)
+
 # --- fail open, CLI ----------------------------------------------------------------------------------
 print("inflight.py - fails open; list and dismiss")
 r = hook("start", "not json")
@@ -476,6 +546,10 @@ check(
     r.returncode == 0 and "dead" in r.stdout and S_DEAD in r.stdout,
     r.stdout,
 )
+r = cli("dismiss", "")
+check("dismiss with an empty or short id removes nothing", r.returncode == 1 and bool(record_of(S_DEAD)), r.stderr)
+r = hook("Stop", payload)
+check("a hook wired with an unknown mode exits 1 (never 2, which blocks a Stop)", r.returncode == 1, r.stderr)
 r = cli("dismiss", S_DEAD[:8])
 check("dismiss removes a session's record and note", r.returncode == 0 and not record_of(S_DEAD), r.stdout + r.stderr)
 rewrite(S_LIVE, recorded_at=time.time() - 4 * 86400)

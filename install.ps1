@@ -215,7 +215,7 @@ function Test-Settings {
             } elseif ($scriptName -eq 'prune-worktrees.py' -and $f.Command -notlike '*--hook*') {
                 Write-Host "DRIFT: $eventName runs $scriptName without --hook - the starting session's own worktree is not protected [$Settings]"
                 $script:DriftCount++
-            } elseif ($scriptName -eq 'inflight.py' -and $f.Command.TrimEnd() -notlike $(if ($eventName -eq 'Stop') { '* stop' } else { '* start' })) {
+            } elseif ($scriptName -eq 'inflight.py' -and $f.Command.TrimEnd().TrimEnd([char[]]@([char]34, [char]39)) -notlike $(if ($eventName -eq 'Stop') { '*stop' } else { '*start' })) {
                 Write-Host "DRIFT: $eventName runs $scriptName without its mode ($(if ($eventName -eq 'Stop') { 'stop' } else { 'start' })) [$Settings]"
                 $script:DriftCount++
             } else {
