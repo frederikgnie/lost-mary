@@ -7605,6 +7605,82 @@ rc, err = tc_verdict(
 )
 expect("VERIFIED by `cargo clippy` only for a behaviour claim -> block", rc, BLOCK, err)
 
+# Graded verdicts: the strongest level the runs support; legacy values at their most conservative level.
+expect_true(
+    "legacy verdicts read at their most conservative level",
+    [tc_ce.verdict_level(v) for v in ("VERIFIED", "NOT VERIFIED", "INCONCLUSIVE", "Live_Verified", "type-check-only")]
+    == ["unit-test-verified", "failed", "blocked", "live-verified", "static-only"],
+)
+GV_DRIVE = "uv run eupf forecast --area NL --day 2026-12-10 --out scratch"
+GV_DRIVEN = [*PASSING, *bash(GV_DRIVE, "wrote 4 rows to scratch/forecast_NL_2026-12-10.csv")]
+GV_LINT = [*PASSING, *bash("ruff check src", "All checks passed!"), *bash("ty check src", "All checks passed!")]
+rc, err = tc_verdict(GV_LINT, LINT_REPORT + "\nVERDICT: static-only\nBY: `ruff check src`")
+expect("static-only backed by a passing lint run -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(GV_LINT, TC_REPORT + "\nVERDICT: live-verified\nBY: `ruff check src`; `ty check src`")
+expect("static-only runs claimed as live-verified -> block", rc, BLOCK, err)
+expect_true("... and names static-only as the level they support", "static-only" in err, err)
+rc, err = tc_verdict(GV_LINT, LINT_REPORT + "\nVERDICT: live-verified\nBY: `ruff check src`")
+expect("live-verified by ruff even when DONE MEANS is the lint result -> block (drives nothing)", rc, BLOCK, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + "\nVERDICT: live-verified\nBY: `pytest tests -q`")
+expect("a unit-test run claimed as live-verified -> block", rc, BLOCK, err)
+expect_true("... and says a test runner backs unit-test-verified", "unit-test-verified" in err, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + "\nVERDICT: unit-test-verified\nBY: `pytest tests -q`")
+expect("unit-test-verified backed by a passing test run -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(GV_DRIVEN, TC_REPORT + f"\nVERDICT: live-verified\nBY: `{GV_DRIVE}`")
+expect("live-verified by a passing run of the CLI entry point -> allow", rc, ALLOW, err)
+GV_CURL = "curl -s -w '%{http_code}' http://127.0.0.1:8000/forecast/DE/2026-12-10"
+rc, err = tc_verdict(
+    [*PASSING, *bash(GV_CURL, '{"area":"DE","rows":[]}200')],
+    TC_REPORT + f"\nVERDICT: live-verified\nBY: `{GV_CURL}`",
+)
+expect("live-verified by a request to the running service -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + f"\nVERDICT: live-verified\nBY: `{GV_DRIVE}`")
+expect("live-verified whose drive never ran -> block", rc, BLOCK, err)
+for gv_i, gv_cmd in enumerate(
+    (
+        "git diff src/x.py",
+        "cat out/forecast.csv",
+        'python -c "from eupf.cli import main; main()"',
+        "python .claude/skills/verify-eupf/verify.py doctor",
+    )
+):
+    rc, err = tc_verdict([*PASSING, *bash(gv_cmd, "ok")], TC_REPORT + f"\nVERDICT: live-verified\nBY: `{gv_cmd}`")
+    expect(f"live-verified by an inspection, python -c or doctor #{gv_i + 1} -> block", rc, BLOCK, err)
+GV_LIVE_BRIEF = (
+    "Fix x.\nOWNED: src/\nOFF-LIMITS: docs/\n"
+    f"DONE MEANS: `{GV_DRIVE}` writes 4 rows\nVALIDATION: pytest tests -q; {GV_DRIVE}"
+)
+GV_REFUSED = [*PASSING, *bash(GV_DRIVE, "Exit code 1\nModuleNotFoundError: No module named 'dash'", ok=False)]
+rc, err = tc_briefed(GV_LIVE_BRIEF, GV_REFUSED, TC_REPORT + "\nVERDICT: unit-test-verified\nBY: `pytest tests -q`")
+expect("an environment-failed drive reported as a thinner unit-test pass -> block", rc, BLOCK, err)
+expect_true("... and asks for blocked or failed", "VERDICT: blocked" in err and "VERDICT: failed" in err, err)
+rc, err = tc_briefed(GV_LIVE_BRIEF, GV_REFUSED, TC_REPORT + "\nVERDICT: VERIFIED\nBY: `pytest tests -q`")
+expect("... the same under the legacy VERIFIED -> block", rc, BLOCK, err)
+rc, err = tc_briefed(
+    GV_LIVE_BRIEF,
+    GV_REFUSED,
+    TC_REPORT + "\nVERDICT: blocked\nBY: `pytest tests -q` passed; the drive could not import dash",
+)
+expect("an environment-failed drive reported as blocked -> allow", rc, ALLOW, err)
+rc, err = tc_briefed(GV_LIVE_BRIEF, GV_REFUSED, TC_REPORT + "\nVERDICT: failed")
+expect("a failed drive reported as failed -> allow", rc, ALLOW, err)
+rc, err = tc_briefed(
+    GV_LIVE_BRIEF,
+    [*GV_REFUSED, *bash(GV_DRIVE, "wrote 4 rows to scratch/forecast_NL_2026-12-10.csv")],
+    TC_REPORT + f"\nVERDICT: live-verified\nBY: `{GV_DRIVE}`",
+)
+expect("a drive that failed, was fixed and passed on its last run -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + "\nVERDICT: live-ui-verified\nBY: `pytest tests -q`")
+expect("Tan's live-ui-verified is read as live-verified (a test run cannot back it) -> block", rc, BLOCK, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + "\nverdict: Unit-Test-Verified\nBY: `pytest tests -q`")
+expect("a verdict level in mixed case is read -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(PASSING, TC_REPORT)
+expect_true(
+    "a missing VERDICT asks for the graded levels",
+    all(level in err for level in ("live-verified", "unit-test-verified", "static-only", "blocked", "failed")),
+    err,
+)
+
 nuke(SCRATCH)
 
 print()
