@@ -48,6 +48,13 @@ Get-ChildItem -LiteralPath $overlay -Recurse -File | ForEach-Object {
     if (-not (Test-Path -LiteralPath $target)) { throw "overlay file has no staged counterpart: $rel" }
     Copy-Item -LiteralPath $_.FullName -Destination $target -Force
 }
+# The other direction: a prose file the plugin gained later would reach every
+# condition as live prose; refuse to stage until the overlays carry it.
+$staged = @("global-CLAUDE.md") + (Get-ChildItem -LiteralPath (Join-Path $Destination "agents") -Filter *.md -File | ForEach-Object { "agents\$($_.Name)" }) +
+    (Get-ChildItem -LiteralPath (Join-Path $Destination "skills") -Directory | ForEach-Object { "skills\$($_.Name)\SKILL.md" })
+foreach ($rel in $staged) {
+    if (-not (Test-Path -LiteralPath (Join-Path $overlay $rel))) { throw "overlay $Variant has no copy of staged prose file: $rel" }
+}
 
 # SessionStart: print this condition's global-CLAUDE.md (plain stdout is added
 # to the session's context). Python rewrites the JSON: Windows PowerShell's

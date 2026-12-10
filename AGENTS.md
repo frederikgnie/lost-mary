@@ -415,8 +415,8 @@ hook's. That case was predicted to be prose-insensitive (C = A was
 registered), so the prune rule could not have failed on it: the landing rests
 on `INVENTORY.md`'s claim-by-claim evidence, and the reading only shows that
 it did not break the one effect the plugin is known to have. What it cannot
-say: whether any pruned claim matters where it applies - the `global-CLAUDE.md`
-deletions (role list, model policy, `The ledger wins`, `Test in tiers`), the
+say: whether any pruned claim matters where it applies - every landed
+deletion in `ablation/no-prose/INVENTORY.md`, in `global-CLAUDE.md`, the
 `lost-mary`, `pr` and `ledger` bodies and the role bodies - since no case that
 was read exercises them. Full-prose runs invoked
 `/validate` and spawned `implement` on a one-file task (14, 5 and 3 turns,

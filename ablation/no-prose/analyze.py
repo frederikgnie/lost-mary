@@ -34,7 +34,7 @@ MARKERS = {
 # `exclusion: standard`: API, rate-limit, auth and cost-ceiling errors only - never a timeout or max_turns.
 EXCLUDED_ERROR = re.compile(
     r"\b(?:api error|rate.?limit\w*|spend limit|usage limit|overloaded|authenticat\w*|unauthori[sz]ed|"
-    r"credentials?|max-cost-usd|cost ceiling|5\d\d)\b",
+    r"credentials?|max-cost-usd|cost ceiling|(?:status|error|http)\W*5\d\d)\b",
     re.IGNORECASE,
 )
 COMMAND = re.compile(r"<command-name>/?([\w:-]+)</command-name>")
@@ -55,7 +55,7 @@ class Run:
     agents: list[str] = field(default_factory=list)
     prose_reads: list[str] = field(default_factory=list)
     hook_errors: int = 0
-    stop_failed: int = 0
+    stop_failed: set[str] = field(default_factory=set)
     exclusion: str | None = None
 
 
@@ -79,6 +79,26 @@ def session_transcripts(trace: Path) -> list[Path]:
     return sorted(projects.glob("*/*.jsonl")) if projects.is_dir() else []
 
 
+def failed_stop(run: Run, line: str) -> None:
+    """Record the stop a failed Stop hook belongs to, once per stop however many of its hooks failed.
+
+    Read from the session transcript only (the trace would count the same failure twice): a cancelled or
+    non-blocking-error hook attachment whose `hookEvent` is exactly "Stop" (not SubagentStop), keyed by
+    the message it is attached to.
+    """
+    if '"hookEvent":"Stop"' not in line:
+        return
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return
+    attachment = record.get("attachment")
+    if not isinstance(attachment, dict) or attachment.get("hookEvent") != "Stop":
+        return
+    if attachment.get("type") in ("hook_cancelled", "hook_non_blocking_error"):
+        run.stop_failed.add(str(record.get("parentUuid") or record.get("uuid") or len(run.stop_failed)))
+
+
 def read_trace(run: Run, letter: str | None) -> None:
     """Fill the adherence fields from the run's trace; `letter` None is the without-arm."""
     if run.trace is None or not run.trace.is_file():
@@ -90,13 +110,12 @@ def read_trace(run: Run, letter: str | None) -> None:
                 marker_seen = True
             if '"type":"hook_cancelled"' in line:
                 run.hook_errors += 1
-                run.stop_failed += '"hookEvent":"Stop"' in line
+            failed_stop(run, line)
             # A typed slash command loads its skill body without a Skill tool call.
             run.skills.extend(f"/{name}" for name in COMMAND.findall(line) if f"/{name}" not in run.skills)
     for line in run.trace.read_text(encoding="utf-8", errors="replace").splitlines():
         if "hook_non_blocking_error" in line or "hook_no_verdict" in line or '"outcome":"cancelled"' in line:
             run.hook_errors += 1
-            run.stop_failed += "hook_non_blocking_error" in line and "Stop" in line
         if "Stop hook feedback" in line:
             run.bounces += 1
         try:
@@ -198,7 +217,7 @@ def main() -> int:
             counts[label] = (run_pass, len(kept), per)
             # Registered: a condition whose hooks failed on every Stop is void. A Stop hook that passes
             # leaves no record, so a run's stops are its bounces plus its final stop.
-            if label != "without" and runs and all(r.stop_failed >= r.bounces + 1 for r in runs):
+            if label != "without" and runs and all(len(r.stop_failed) >= r.bounces + 1 for r in runs):
                 print(f"  VOID ({label}): the Stop hooks failed on every stop of every run")
                 decision.append(f"{case}: condition {label} is void (Stop hooks failed on every stop)")
             name = f"{label} {CONDITIONS[label]}" if label in CONDITIONS else "without"
