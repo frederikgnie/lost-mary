@@ -316,7 +316,7 @@ finally:
     else:
         os.environ["PYTHONPATH"] = old
 
-# --- shapes from the real forecast repos (OBF_orchestrator, OBF_ops) and the review of PR #52 ------------
+# --- shapes from private forecast repos (a Streamlit orchestrator, a Dash ops app) and the review of PR #52 -
 
 root = TMP / "tabs"
 write(root, "src/orch/__init__.py", "")
@@ -488,7 +488,7 @@ write(
 )
 web = vs.scan(root)
 check(
-    "real shape: a port from a module constant via --port's default (OBF_pnl serves on 8503)",
+    "real shape: a port from a module constant via --port's default (a P&L app serves on 8503)",
     len(web) == 1 and web[0].port == 8503,
     str([(e.id, e.port) for e in web]),
 )
