@@ -111,7 +111,8 @@ ANSWERED_TOOLS = frozenset({"AskUserQuestion", "ExitPlanMode"})  # their result 
 # not a refusal); any reason follows "the user said:". Tool and classifier denials are not the user's words.
 REFUSED = ("The user doesn't want to proceed", "The user doesn't want to take this action right now")
 # A heredoc opener; `<<<` is a here-string of bash and opens nothing.
-HEREDOC_OPEN = re.compile(r"""<<(?!<)-?\s*(['"]?)(\w+)\1""")
+HEREDOC_OPEN = re.compile(r"""<<(?!<)-?\s*\\?(['"]?)([\w.-]+)\1""")
+ARITHMETIC = re.compile(r"\(\([^()]*$")  # an open `$((` on the text before a `<<`: a shift, not a heredoc
 SEPARATOR = re.compile(r"&&|\|\||[;|\n]")
 KIND_RANK = {"close": 0, "assumption": 1, "done-means": 2, "override": 3, "drop": 4, "decision": 5}
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL | re.IGNORECASE)
@@ -203,7 +204,7 @@ class Scrubber:
     comment or a quote opens no heredoc, an apostrophe in a comment or a heredoc body opens no quote, and a
     `"$(cat <<'EOF' ...)"` keeps its body's quotes inside the substitution. A heredoc's body starts after the line
     that opened it. PowerShell escapes with a backtick, bash with a backslash; `<# #>` and `@" "@` are PowerShell's.
-    An unclosed quote is left as written."""
+    An unclosed quote runs to the end of the command, as in the shell."""
 
     def __init__(self, command: str, powershell: bool) -> None:
         self.text = command
@@ -227,8 +228,13 @@ class Scrubber:
             while True:
                 end = self.text.find("\n", line)
                 end = len(self.text) if end < 0 else end
-                if self.text[line:end].strip() == tag or end == len(self.text):
-                    self.blank(start, line if self.text[line:end].strip() == tag else end)
+                body = self.text[line:end].strip()
+                if body.startswith(tag + ")"):  # `EOF)` closing a `$(cat <<EOF`: read on from its `)`
+                    self.blank(start, line)
+                    self.pending.clear()
+                    return self.text.index(")", line)
+                if body == tag or end == len(self.text):
+                    self.blank(start, line if body == tag else end)
                     at = end
                     break
                 line = end + 1
@@ -247,18 +253,11 @@ class Scrubber:
                 continue
             if c == self.escape:
                 i += 2
-            elif c == "'":
-                end = text.find("'", i + 1)
-                if end < 0:
-                    i += 1
-                    continue
-                self.blank(i + 1, end)
-                i = end + 1
-            elif c == '"':
-                end = self.double(i + 1)
-                if end < 0:
-                    i += 1
-                    continue
+            elif c in "'\"":
+                end = text.find("'", i + 1) if c == "'" else self.double(i + 1)
+                if end < 0:  # unclosed: to the end, as the shell reads it
+                    self.blank(i + 1, n)
+                    return -1 if closer else n
                 self.blank(i + 1, end)
                 i = end + 1
             elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
@@ -276,7 +275,12 @@ class Scrubber:
                 end = n if end < 0 else end
                 self.blank(i + 2, end)
                 i = end + 2
-            elif c == "<" and text[i - 1 : i] != "<" and (opener := HEREDOC_OPEN.match(text, i)):
+            elif (
+                c == "<"
+                and text[i - 1 : i] != "<"
+                and (opener := HEREDOC_OPEN.match(text, i))
+                and not ARITHMETIC.search(text, 0, i)
+            ):
                 self.pending.append(opener.group(2))
                 i = opener.end()
             elif closer and c == "(":
@@ -364,7 +368,10 @@ def tool_items(name: str, tool_input: dict[str, Any]) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     if name in SHELL_TOOLS:
         command = str(tool_input.get("command", ""))
-        scrubbed = scrub(command, powershell=name == "PowerShell")
+        try:
+            scrubbed = scrub(command, powershell=name == "PowerShell")
+        except RecursionError:  # `$(` nested hundreds deep: read the command as written rather than stop the trail
+            scrubbed = command
         # every call in a chain, each from its verb: a `NAME=value` prefix may hold a token
         hits: list[tuple[int, str, str]] = []
         for m in GIT_COMMIT.finditer(scrubbed):

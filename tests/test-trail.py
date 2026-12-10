@@ -8,6 +8,7 @@ Usage: python tests/test-trail.py
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -228,7 +229,12 @@ script: list[tuple[str, dict[str, Any] | str]] = [
         ),
     ),
     ("trailer-m", bash('git commit --trailer "note: use -m x" -m "Trailer subject"')),
-    ("bash-herestring", bash("grep x <<< 'gh pr create' && git commit -m 'After bash here-string'")),
+    ("bash-herestring", bash("grep -c x <<< foo\ngit commit -m 'After bash here-string'")),
+    ("dashed-tag", bash("cat > n.md <<END-OF-BODY\nbody\nEND-OF-BODY\ngit commit -m 'After dashed tag'")),
+    ("eof-paren", bash('git commit -m "$(cat <<EOF\nParen subject\nEOF)" && gh pr create --fill')),
+    ("arith-shift", bash("echo $((1<<3))\ngit commit -m 'After shift'")),
+    ("unclosed", bash('git commit -m "Unclosed subject && gh pr create --fill')),
+    ("deep", bash("echo " + '"$(' * 600 + "x" + ')"' * 600 + " && gh pr merge 9")),
     ("nested-subst", bash('echo "$(git log --format="%s" -1)" && gh pr merge 7 --squash')),
     ("truncated", '{"type":"user","message":{"content":"cut'),
     ("not-a-dict", "[1, 2]"),
@@ -387,6 +393,22 @@ try:
         repr(at.get(lines["controls"])),
     )
 
+    print("trail.py - scrub keeps every command's length")
+    spec = importlib.util.spec_from_file_location("trail", SCRIPT)
+    assert spec and spec.loader
+    trail = importlib.util.module_from_spec(spec)
+    sys.modules["trail"] = trail
+    spec.loader.exec_module(trail)
+    commands = [
+        b["input"]["command"]
+        for _, r in script
+        if isinstance(r, dict) and r.get("type") == "assistant"
+        for b in r["message"]["content"]
+        if isinstance(b, dict) and b.get("name") in ("Bash", "PowerShell")
+    ]
+    uneven = [c for c in commands if c.count("$(") < 100 for ps in (False, True) if len(trail.scrub(c, ps)) != len(c)]
+    check(f"scrub() keeps the length of all {len(commands)} fixture commands, both shells", not uneven, uneven)
+
     print("trail.py - views")
     glance = run("--glance", "--json", session=SESSION)
     glanced = json.loads(glance.stdout)
@@ -505,11 +527,27 @@ try:
         at.get(lines["trailer-m"]),
     )
     check(
-        "bash <<< opens no heredoc; quotes nested in $(...) inside quotes pair up",
+        "bash <<< opens no heredoc; a quoted $(...) with quotes inside hides no later call",
         at.get(lines["bash-herestring"], {}).get("what") == "After bash here-string"
         and kinds_at("bash-herestring") == ["commit"]
         and kinds_at("nested-subst") == ["pr"],
         ([i for i in items if i["line"] == lines["bash-herestring"]], at.get(lines["nested-subst"])),
+    )
+    check(
+        "a dashed heredoc tag, an EOF) terminator and a $((1<<3)) shift hide nothing after them",
+        [at.get(lines[n], {}).get("what") for n in ("dashed-tag", "arith-shift")] == ["After dashed tag", "After shift"]
+        and kinds_at("eof-paren") == ["commit", "pr"],
+        [[i for i in items if i["line"] == lines[n]] for n in ("dashed-tag", "eof-paren", "arith-shift")],
+    )
+    check(
+        "an unclosed quote runs to the end: what follows it is text, not a call",
+        kinds_at("unclosed") == ["commit"],
+        [i for i in items if i["line"] == lines["unclosed"]],
+    )
+    check(
+        "a $( nested 600 deep does not stop the trail",
+        proc.returncode == 0 and kind_at("close") == "close",
+        proc.stderr[-300:],
     )
     check(
         "malformed records are skipped and the run goes on",
