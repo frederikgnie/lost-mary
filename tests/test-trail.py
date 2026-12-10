@@ -70,7 +70,7 @@ def bash(command: str) -> dict[str, Any]:
 
 
 # Each record gets a marker so its transcript line can be found; `lines[name]` is that 1-based line.
-script: list[tuple[str, dict[str, Any]]] = [
+script: list[tuple[str, dict[str, Any] | str]] = [
     (
         "prompt",
         user("<system-reminder>\nlinked sessions now\n</system-reminder>\nAdd a per-branch cache to the loader."),
@@ -87,6 +87,8 @@ script: list[tuple[str, dict[str, Any]]] = [
     ("notification", user("<task-notification>\n<task-id>x</task-id></task-notification>")),
     ("tool-result", user([{"type": "tool_result", "tool_use_id": "t", "content": "Assumption: from a tool result"}])),
     ("bounce", user("Stop hook feedback:\n[no-punt.py]: hand-back")),
+    # the shape 2.1.341 writes: a meta record whose string body opens with the feedback
+    ("bounce-meta", user("Stop hook feedback:\n[command hook 1]: The turn is not over (no-punt).", isMeta=True)),
     ("assumption", said(text("Framing it.\n\n**Assumption:** the cache key is the branch, not the worktree."))),
     ("plain", said(text("I'll key the cache on the branch; a worktree key loses it when the worktree goes."))),
     ("drop", said(text("Dropping the flaky timing check; it is out of scope for this change."))),
@@ -162,6 +164,45 @@ script: list[tuple[str, dict[str, Any]]] = [
     ("commit-body", bash("git commit -q -F - <<'EOF'\nRevert the cache\n\ngit revert abc\ngh pr create later\nEOF")),
     ("commit-chained-m", bash("git commit --amend --no-edit && python -m pytest -q")),
     ("two-tags", said(text("**Assumption:** the branch name is stable.\n\nDONE: tests pass"))),
+    ("commit-dash-c", bash('git -C "C:\\repo\\x" commit -m "Quoted -C subject"')),
+    ("reset-dash-c", bash("git -C 'wt' reset --hard HEAD")),
+    ("pr-create-merge", bash("gh pr create --fill && gh pr merge --squash")),
+    ("comment-apostrophe", bash("# commit the reviewer's fixes\ngit commit -m 'Comment subject'")),
+    ("hash-in-message", bash('git commit -m "Fix #12" && gh pr create --fill')),
+    ("pr-secret", bash("GH_TOKEN=ghp_SECRETVALUE gh pr create --fill")),
+    ("heredoc-later", bash("git commit --no-edit && cat <<'EOF'\nnot the subject\nEOF")),
+    (
+        "refusal-no-reason",
+        user(
+            [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "nr",
+                    "is_error": True,
+                    "content": "The user doesn't want to proceed with this tool use.",
+                }
+            ]
+        ),
+    ),
+    (
+        "cancel",
+        user(
+            [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "cx",
+                    "is_error": True,
+                    "content": "The user doesn't want to take this action right now.",
+                }
+            ]
+        ),
+    ),
+    ("truncated", '{"type":"user","message":{"content":"cut'),
+    ("not-a-dict", "[1, 2]"),
+    ("a-string", '"x"'),
+    ("message-null", {"type": "user", "timestamp": TS, "message": None}),
+    ("content-string", {"type": "assistant", "timestamp": TS, "message": {"content": "Assumption: a string body"}}),
+    ("block-not-dict", {"type": "assistant", "timestamp": TS, "message": {"content": ["text", 3, None]}}),
     ("close", said(text("Pushed.\n\nDONE: pytest -q tests/test_cache.py -> 4 passed"))),
 ]
 
@@ -170,7 +211,10 @@ try:
     project.mkdir(parents=True)
     transcript = project / f"{SESSION}.jsonl"
     # compact separators, as Claude Code writes them, so the api-request fast path is the one taken
-    transcript.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for _, r in script), encoding="utf-8")
+    transcript.write_text(
+        "".join((r if isinstance(r, str) else json.dumps(r, separators=(",", ":"))) + "\n" for _, r in script),
+        encoding="utf-8",
+    )
     lines = {name: n for n, (name, _) in enumerate(script, 1)}
     # another session's transcript, in another project: --session must open only its own file
     other = HOME / ".claude" / "projects" / "C--other-project" / "55555555-aaaa-4bbb-8ccc-000000000005.jsonl"
@@ -196,8 +240,8 @@ try:
         at.get(lines["prompt"]),
     )
     check(
-        "a cross-session message is a steer, from origin.body",
-        kind_at("peer") == "steer" and "Be critical: no new writing duty." in at[lines["peer"]]["what"],
+        "a cross-session message is a peer item, from origin.body, not a steer",
+        kind_at("peer") == "peer" and "Be critical: no new writing duty." in at[lines["peer"]]["what"],
         at.get(lines["peer"]),
     )
     check(
@@ -205,7 +249,11 @@ try:
         all(kind_at(n) is None for n in ("meta", "notification", "tool-result")),
         [at.get(lines[n]) for n in ("meta", "notification", "tool-result")],
     )
-    check("a Stop-hook bounce is a bounce", kind_at("bounce") == "bounce", at.get(lines["bounce"]))
+    check(
+        "a Stop-hook bounce is a bounce, as a meta record too",
+        kind_at("bounce") == "bounce" and kind_at("bounce-meta") == "bounce",
+        (at.get(lines["bounce"]), at.get(lines["bounce-meta"])),
+    )
     check("an Assumption: line is tagged", kind_at("assumption") == "assumption", at.get(lines["assumption"]))
     check(
         "a decision stated only in plain words is in the full trail",
@@ -342,7 +390,59 @@ try:
         kind_at("long") == "close" and long_row.endswith("... [close] BLOCKED: needs the API key only you hold"),
         long_row[-200:],
     )
+    check(
+        "a commit and a revert behind a quoted git -C path are kept",
+        at.get(lines["commit-dash-c"], {}).get("what") == "Quoted -C subject" and kind_at("reset-dash-c") == "revert",
+        (at.get(lines["commit-dash-c"]), at.get(lines["reset-dash-c"])),
+    )
+    check(
+        "every call in a chain is kept: gh pr create && gh pr merge gives two",
+        [i["what"].split(":")[0] for i in items if i["line"] == lines["pr-create-merge"]]
+        == ["gh pr create", "gh pr merge"],
+        [i for i in items if i["line"] == lines["pr-create-merge"]],
+    )
+    check(
+        "an apostrophe in a comment opens no quote; a # inside quotes is no comment",
+        at.get(lines["comment-apostrophe"], {}).get("what") == "Comment subject"
+        and kinds_at("hash-in-message") == ["commit", "pr"]
+        and [i["what"] for i in items if i["line"] == lines["hash-in-message"]][0] == "Fix #12",
+        (at.get(lines["comment-apostrophe"]), [i for i in items if i["line"] == lines["hash-in-message"]]),
+    )
+    check(
+        "a pr item starts at its verb: a NAME=value prefix is not shown",
+        kind_at("pr-secret") == "pr" and "SECRETVALUE" not in at[lines["pr-secret"]]["what"],
+        at.get(lines["pr-secret"]),
+    )
+    check(
+        "a heredoc in a later segment is not the commit's subject",
+        at.get(lines["heredoc-later"], {}).get("what") == "commit",
+        at.get(lines["heredoc-later"]),
+    )
+    check(
+        "a refusal with no reason and a cancel are both 'refused a call'",
+        at.get(lines["refusal-no-reason"], {}).get("what") == "refused a call"
+        and at.get(lines["cancel"], {}).get("what") == "refused a call",
+        (at.get(lines["refusal-no-reason"]), at.get(lines["cancel"])),
+    )
+    check(
+        "malformed records are skipped and the run goes on",
+        all(
+            kind_at(n) is None
+            for n in ("truncated", "not-a-dict", "a-string", "message-null", "content-string", "block-not-dict")
+        )
+        and kind_at("close") == "close",
+        [
+            at.get(lines[n])
+            for n in ("truncated", "not-a-dict", "a-string", "message-null", "content-string", "block-not-dict")
+        ],
+    )
     check("the header says the times are UTC", "times UTC" in text_out.splitlines()[0], text_out.splitlines()[0])
+    zero = run("--tail", "0", str(transcript))
+    check(
+        "--tail 0 is refused, not read as 'everything'",
+        zero.returncode == 2 and "must be 1 or more" in zero.stderr,
+        zero.stderr,
+    )
     missing = run("--session", "44444444-aaaa-4bbb-8ccc-000000000004")
     check("no transcript for the session -> exit 2", missing.returncode == 2, missing.stdout + missing.stderr)
     bad = run("--session", "../../etc")

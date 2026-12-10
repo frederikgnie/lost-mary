@@ -18,8 +18,8 @@ thinking blocks non-empty, 667 characters in all), so a reason that never reache
 Measured 2026-12-10 on three real lead sessions (6.4, 13.5 and 5.8 MB), against 203 decisions labelled blind by
 read-only agents from a condensed dump: the full trail (the default) holds 195 of them (96%) within three
 transcript lines, at 46, 134 and 43 kB - about 1% of the transcript. The labellers found the reason stated in
-visible text for 170 of 203. `--glance` keeps only the tagged items (Assumption:, the closing line, "instead of",
-"dropping", a spawn, a stop, a commit, a PR...): 97 of 203 (48%), and 39% of its items sit at a decision.
+visible text for 170 of 203. `--glance` keeps prompts, calls and tagged words (Assumption:, the closing line,
+"instead of", "dropping"...) and drops untagged words: 97 of 203 (48%), and 39% of its items sit at a decision.
 The transcripts are private, so the labels and the scoring are not in this repository.
 A hand-written log was built and dropped the same day: it cost one tool call per row, its audit had false passes
 a review found in an afternoon, and on the session that wrote it the trail held 6 of its 9 rows anyway.
@@ -85,27 +85,33 @@ SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
 # the /pr skill's `GH_TOKEN=$(gh auth token -u <login>) gh pr create`.
 ASSIGNMENT = r"""[A-Za-z_]\w*=(?:\$\([^)]*\)|"[^"]*"|'[^']*'|\S*)\s+"""
 SEGMENT = r"(?:^|[;&|(\n]\s*|\bthen\s+|\bdo\s+)(?:" + ASSIGNMENT + r")*"
-GIT_COMMIT = re.compile(SEGMENT + r"git(?:\s+-[Cc]\s+\S+)*\s+commit\b")
+# `git -C "<path>"`: the scrubbed path is a quoted run of spaces, so a bare \S+ would stop at its opening quote
+GIT = r"""git(?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+))*\s+"""
+GIT_COMMIT = re.compile(SEGMENT + GIT + r"commit\b")
 HEREDOC = re.compile(r"""<<-?\s*['"]?\w+['"]?[^\n]*\n\s*([^\n]*)""")
 COMMIT_M = re.compile(r"""(?:\s-[a-z]*m|--message)[=\s]+(?:@['"]\s*\n\s*([^\n]*)|"([^"]*)"|'([^']*)'|(\S+))""")
-PR_CALL = re.compile(SEGMENT + r"gh\s+pr\s+(create|merge|close|ready|review)\b")
+PR_CALL = re.compile(SEGMENT + r"(?P<verb>gh\s+pr\s+(create|merge|close|ready|review)\b)")
 REVERT_CALL = re.compile(
     SEGMENT
-    + r"git(?:\s+-[Cc]\s+\S+)*\s+"
+    + r"(?P<verb>"
+    + GIT
     + r"(revert\b|reset\s+--hard\b|restore\b|checkout\s+--(?=\s|$)|clean\s+-[a-z]*f[a-z]*\b|branch\s+-D\b"
-    + r"|worktree\s+remove\b)"
+    + r"|worktree\s+remove\b))"
 )
 SKIP_PROMPT = re.compile(
     r"^\s*<(task-notification|local-command|system-reminder|command-stdout|bash-input|bash-stdout|bash-stderr)",
     re.IGNORECASE,
 )
+BOUNCE = "Stop hook feedback"
 ANSWERED_TOOLS = frozenset({"AskUserQuestion", "ExitPlanMode"})  # their result is the user's answer
-# A call the user refused: the marker opens the result (a test run that prints it is not a refusal); any reason
-# follows "the user said:".
-REFUSED = "The user doesn't want to proceed"
+# A call the user refused, or cancelled with no reason: the marker opens the result (a test run that prints it is
+# not a refusal); any reason follows "the user said:". Tool and classifier denials are not the user's words.
+REFUSED = ("The user doesn't want to proceed", "The user doesn't want to take this action right now")
 HEREDOC_BODY = re.compile(r"""(<<-?\s*['"]?(\w+)['"]?[^\n]*\n)(.*?)(?=\n\s*\2\b|\Z)""", re.DOTALL)
 HERE_STRING = re.compile(r"""(@['"])(.*?)(?=['"]@|\Z)""", re.DOTALL)
-QUOTED = re.compile(r""""(?:[^"\\]|\\.)*"|'[^']*'""")
+# Quoted text, or a `#` comment to the end of its line; one left-to-right pass, so a `#` inside quotes stays text
+# and an apostrophe inside a comment opens no quote.
+QUOTED = re.compile(r""""(?:[^"\\]|\\.)*"|'[^']*'|(?<![^\s;&|(])#[^\n]*""")
 SEPARATOR = re.compile(r"&&|\|\||[;|\n]")
 KIND_RANK = {"close": 0, "assumption": 1, "done-means": 2, "override": 3, "drop": 4, "decision": 5}
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL | re.IGNORECASE)
@@ -160,15 +166,22 @@ def records(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
                 yield number, record
 
 
+def is_peer(record: dict[str, Any]) -> bool:
+    origin = record.get("origin")
+    return isinstance(origin, dict) and origin.get("kind") == "peer" and isinstance(origin.get("body"), str)
+
+
 def prompt_text(record: dict[str, Any]) -> str:
     """The text of a user record that is a prompt (typed, a cross-session message, a hook bounce), else ""."""
     origin = record.get("origin")
-    if isinstance(origin, dict) and origin.get("kind") == "peer" and isinstance(origin.get("body"), str):
+    if is_peer(record) and isinstance(origin, dict):
         return f"from session {origin.get('name') or origin.get('from') or '?'}: {origin['body']}"  # 2.1.341 shape
-    if record.get("isMeta") or record.get("isCompactSummary"):
-        return ""
     message = record.get("message")
     content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str) and content.lstrip().startswith(BOUNCE):
+        return content  # a Stop-hook bounce is written as a meta record (observed 2.1.341)
+    if record.get("isMeta") or record.get("isCompactSummary"):
+        return ""
     if isinstance(content, str):
         text = content
     elif isinstance(content, list) and not any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
@@ -195,7 +208,14 @@ def scrub(command: str) -> str:
     message or an echo that names `gh pr create` is not a call of it."""
     command = HEREDOC_BODY.sub(lambda m: blank(m, (1, 2)), command)
     command = HERE_STRING.sub(lambda m: blank(m, (1,)), command)
-    return QUOTED.sub(lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1], command)
+    return QUOTED.sub(lambda m: unquote(m.group(0)), command)
+
+
+def unquote(text: str) -> str:
+    """A comment blanked whole; a quoted string blanked inside its quotes."""
+    if text.startswith("#") or len(text) < 2:
+        return " " * len(text)
+    return text[0] + " " * (len(text) - 2) + text[-1]
 
 
 def commit_subject(command: str, scrubbed: str, start: int) -> str:
@@ -239,15 +259,15 @@ def tool_items(name: str, tool_input: dict[str, Any]) -> list[tuple[str, str]]:
     if name in SHELL_TOOLS:
         command = str(tool_input.get("command", ""))
         scrubbed = scrub(command)
-        commit = GIT_COMMIT.search(scrubbed)
-        if commit:
-            found.append(("commit", commit_subject(command, scrubbed, commit.end())))
-        pr = PR_CALL.search(scrubbed)
-        if pr:
-            found.append(("pr", f"gh pr {pr.group(1)}: {clean(command[pr.start() :], 160)}"))
-        revert = REVERT_CALL.search(scrubbed)
-        if revert:
-            found.append(("revert", clean(command[revert.start() :], 160)))
+        # every call in a chain, each from its verb: a `NAME=value` prefix may hold a token
+        hits: list[tuple[int, str, str]] = []
+        for m in GIT_COMMIT.finditer(scrubbed):
+            hits.append((m.end(), "commit", commit_subject(command, scrubbed, m.end())))
+        for m in PR_CALL.finditer(scrubbed):
+            hits.append((m.start("verb"), "pr", f"gh pr {m.group(2)}: {clean(command[m.start('verb') :], 160)}"))
+        for m in REVERT_CALL.finditer(scrubbed):
+            hits.append((m.start("verb"), "revert", clean(command[m.start("verb") :], 160)))
+        found = [(kind, what) for _, kind, what in sorted(hits, key=lambda hit: hit[0])]
     return found
 
 
@@ -308,7 +328,12 @@ def extract(path: Path) -> list[Item]:
         if record.get("type") == "user":
             text = prompt_text(record)
             if text:
-                kind = "bounce" if text.lstrip().startswith("Stop hook feedback") else "steer"
+                if is_peer(record):  # another session or a subagent's hand-back, not the user typing
+                    kind = "peer"
+                elif text.lstrip().startswith(BOUNCE):
+                    kind = "bounce"
+                else:
+                    kind = "steer"
                 items.append(Item(number, ts, kind, clean(text, TEXT_CHARS)))
             for answer in answers(record, asked):
                 items.append(Item(number, ts, "answer", clean(answer, TEXT_CHARS)))
@@ -352,16 +377,25 @@ def render(path: Path, items: list[Item], total: int, glance: bool) -> str:
     return "\n".join(lines)
 
 
+def positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be 1 or more, not {number}")
+    return number
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="trail.py", description="A lead session's decision trail, from its transcript."
     )
     parser.add_argument("transcript", nargs="?")
     parser.add_argument("--session")
-    parser.add_argument("--tail", type=int)
+    parser.add_argument("--tail", type=positive, help="keep the last N items (N >= 1)")
     parser.add_argument("--kinds", help="comma-separated kinds to keep")
     parser.add_argument(
-        "--glance", action="store_true", help="tagged items only, one line each (about half the decisions)"
+        "--glance",
+        action="store_true",
+        help="prompts, calls and tagged words only - untagged words dropped; one line each (about half the decisions)",
     )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)

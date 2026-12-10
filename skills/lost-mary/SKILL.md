@@ -117,15 +117,6 @@ agents in a row in the task's worktree; commit each one's change before
 spawning the next, so its `git diff` is its own, and pass it the last one's
 report under DEPENDS ON.
 
-## Taking over another session's work
-
-Read its decision trail before its transcript:
-`<python> ~/.claude/agent-library/scripts/trail.py <its transcript>` (or
-`--session <id>`) - every prompt, every block of its words and the calls that
-acted on a choice, numbered by transcript line, about 1% of the transcript's
-size; `--glance` for the tagged items only. Nothing to write for it: say why
-in your visible text when you choose, as you would anyway.
-
 ## 4. Gate on evidence
 
 Read `RAN`, then **re-run the decisive check yourself**: `/validate` for a
@@ -172,6 +163,15 @@ return the checkout to its home branch, the default one or the one the guard's
 (`git fetch origin <b>:<b>`, then `git switch <b>` in a call of its own - the
 guard lets that one switch through a shared checkout
 when the branch is merged and no tracked file is changed).
+
+## Taking over another session's work
+
+Read its decision trail before its transcript:
+`<python> ~/.claude/agent-library/scripts/trail.py <its transcript>` (or
+`--session <id>`) - every prompt, every block of its words and the calls that
+acted on a choice, numbered by transcript line, about 1% of the transcript's
+size; `--glance` to drop the untagged words. Nothing to write for it: say why
+in your visible text when you choose, as you would anyway.
 
 ## Task
 
