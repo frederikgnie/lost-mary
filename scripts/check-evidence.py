@@ -654,8 +654,10 @@ PREDICTION_NEAR = re.compile(
 PREDICTION_LEAD = re.compile(r"\b(?:after|when|once|if)\s+you\b|\bexpected:", re.I)
 # A hedge in the claim's own clause is no report: "I haven't run the tests, so I can't say whether the suite
 # passes" (third review of PR #51; main bounced the same shape whenever the claim missed the disclaimer).
+# Searched only in the clause that holds the end of the claim, so "re-ran pytest to see if the fix holds: 42
+# passed" stays a claim (fourth review).
 HEDGE = re.compile(
-    r"\b(?:whether|if|not\s+sure|(?:can|don|didn)[\N{RIGHT SINGLE QUOTATION MARK}']?t\s+(?:say|confirm|tell|know)"
+    r"\b(?:not\s+sure|unclear|unknown|(?:can|don|didn)[\N{RIGHT SINGLE QUOTATION MARK}']?t\s+(?:say|confirm|tell|know)"
     r"|cannot\s+(?:say|confirm|tell))\b",
     re.I,
 )
@@ -674,20 +676,12 @@ DONE_RESULT = re.compile(
     r"|\b(?:and\s+)?(?:it\s+(?:now\s+)?does|they\s+(?:now\s+)?do)\b(?!\s+not\b)",
     re.IGNORECASE,
 )
-SENTENCE_BREAK = re.compile(r"\.\s|;")
 
 
 def is_bare_predicate(line: str) -> bool:
-    """A "Done means: <check>" line that names the check and states no result.
-
-    A predicate is one sentence; a claim-shaped second sentence on the line is its result ("... passes. Result:
-    42 passed").
-    """
+    """A "Done means: <check>" line that names the check and states no result (a DONE_RESULT marker)."""
     start = DONE_MEANS_START.match(line)
-    if start is None or DONE_RESULT.search(line, start.end()):
-        return False
-    brk = SENTENCE_BREAK.search(line, start.end())
-    return not (brk and CLAIM_RE.search(line, brk.end()))
+    return start is not None and not DONE_RESULT.search(line, start.end())
 
 
 def claims_validation(message: str) -> bool:
@@ -709,7 +703,8 @@ def claims_validation(message: str) -> bool:
             window = line[max(0, match.start() - 40) : match.start()]
             lead = re.split(r"(?<=[.!?;])\s", window)[-1]  # a lead-in never reaches into the previous sentence
             clause = CLAUSE_START.split(window)[-1] + match.group(0)
-            if PREDICTION_LEAD.search(lead) or PREDICTION_NEAR.search(clause) or HEDGE.search(clause):
+            last_clause = CLAUSE_START.split(line[max(0, match.end() - 80) : match.end()])[-1]
+            if PREDICTION_LEAD.search(lead) or PREDICTION_NEAR.search(clause) or HEDGE.search(last_clause):
                 pos = match.end()
                 continue
             return True

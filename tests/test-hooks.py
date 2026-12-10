@@ -1023,7 +1023,8 @@ for text, want in [
     ("I haven't run the tests, so I can't confirm the build is green.", False),
     ("Done means: `uv run pytest -q` passes - confirmed: 42 passed in 1.2s.", True),
     ("Done means: `pytest -q` passes (42 passed).", True),
-    ("Done means: `pytest -q` passes. Result: 42 passed, ruff clean.", True),
+    ("I re-ran pytest to see if the fix holds: 42 passed.", True),
+    ("Done means: `pytest -q` passes; `ruff check` reports no errors.", False),
     ("Assumption: done means `pytest -q` reports all tests passed.", False),
 ]:
     expect_true(f"claims_validation({text!r}) == {want}", ce.claims_validation(text) is want, text)
