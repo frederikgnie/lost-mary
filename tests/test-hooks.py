@@ -928,6 +928,10 @@ for text, want in [
     ("I haven't verified that ENTSO-E publishes the 15-min DE series before 2025.", False),
     ("We haven't run this week's backfill.", False),
     ("We haven't tested this.", True),
+    # second review round: no subject, "actually", a typographic apostrophe
+    ("Haven't run it - no shell here.", True),
+    ("I haven't actually run it.", True),
+    ("I haven\u2019t run it.", True),
 ]:
     expect_true(f"DISCLAIMER_RE({text!r}) == {want}", bool(ce.DISCLAIMER_RE.search(text)) is want, text)
 
@@ -949,6 +953,11 @@ for text, want in [
     ("I haven't run the script end to end, but the unit tests pass.", True),
     ("All 4 tests pass. I haven't run the script against the live export.", True),
     ("I haven't run the tests, so I can't say whether they pass.", False),
+    # second review round: a lead-in to the reader reaches across one comma or colon; not across a sentence
+    ("Expected: all 3 tests pass.", False),
+    ("After you run `uv sync`, all tests pass.", False),
+    ("Once you pull this, the test suite passes.", False),
+    ("If you want, I can add more. All tests pass.", True),
 ]:
     expect_true(f"claims_validation({text!r}) == {want}", ce.claims_validation(text) is want, text)
 for text in ["Run `pytest -q` in the directory. You should see all 3 tests pass.", "As expected, all tests pass."]:
@@ -973,6 +982,9 @@ for text in [
     "Added --csv. pytest: 3 passed.",
     # review, PR #49: a disclaimer about something else in the same paragraph must not hide the claim
     "Added --csv to report.py and a test for it. All 4 tests pass. I haven't run the script against the live export.",
+    # second review round: a leading or dash-joined disclaimer covers its own clause only
+    "Added --csv. Although I haven't run the script end to end, all 4 tests pass.",
+    "Added --csv. I haven't run the script against prod - the unit tests pass.",
 ]:
     reason = ce.decide(text, code_edit)
     expect_true(
@@ -988,6 +1000,8 @@ for text, session, want in [
     ("As expected, all tests pass.", no_runs, LEAD_CLAIM + ", but no"),
     ("That should be it: pytest is green now.", failed_run, LEAD_CLAIM + ", but the last test run"),
     ("Run pytest -q; you should see all 3 tests pass.", no_runs, None),
+    # second review round: unchanged from main - "didn't run" is one of main's line-stripping disclaimers
+    ("I didn't run the suite locally; CI on the PR is green.", no_runs, None),
 ]:
     reason = ce.decide_lead(text, ce.Evidence(), session)
     ok = reason is None if want is None else reason is not None and reason.startswith(want)

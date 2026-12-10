@@ -78,36 +78,54 @@ def is_evidence_bounce(text: str) -> bool:
 
 
 def bounces(path: Path) -> Iterator[tuple[str, str]]:
-    """(kind, bounced reply) for each check-evidence bounce in one transcript."""
+    """(kind, reply) for each check-evidence bounce in one transcript ("no-run" or "claim"), and ("allowed", reply)
+    for each turn-ending reply check-evidence let through: the last assistant text before a user record that is
+    neither a tool result nor check-evidence's feedback. The allowed ones are what a tighter rule can newly bounce.
+    """
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as exc:
         print(f"replay-evidence: skipped {path} ({exc})", file=sys.stderr)
         return
     reply = ""
+    open_reply = False  # the last assistant text has not yet been followed by a tool call or a user record
     for line in lines:
         try:
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
-        message = record.get("message") if isinstance(record, dict) else None
+        if not isinstance(record, dict) or record.get("type") == "api-request-blob":  # a copy of a sent request
+            continue
+        message = record.get("message")
         if not isinstance(message, dict):
             continue
         content = message.get("content")
-        blocks = (
-            [content]
-            if isinstance(content, str)
-            else [str(b.get("text", "")) for b in (content or []) if isinstance(b, dict) and b.get("type") == "text"]
-        )
-        for text in blocks:
-            if message.get("role") == "assistant" and text:
-                reply = text
+        items = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+        items = [b for b in items if isinstance(b, dict)]
+        if message.get("role") == "assistant":
+            for block in items:
+                if block.get("type") == "text" and block.get("text"):
+                    reply, open_reply = str(block["text"]), True
+                elif block.get("type") == "tool_use":
+                    open_reply = False
+            continue
+        if message.get("role") != "user":
+            continue
+        if any(b.get("type") == "tool_result" for b in items):
+            open_reply = False
+            continue
+        bounced = False
+        for text in (str(b.get("text", "")) for b in items if b.get("type") == "text"):
             if not is_evidence_bounce(text):
                 continue
+            bounced = True
             if "ran no validation" in text:
                 yield "no-run", reply
             elif "claims validation" in text:
                 yield "claim", reply
+        if open_reply and not bounced:
+            yield "allowed", reply
+        open_reply = False
 
 
 def main() -> int:
@@ -136,12 +154,23 @@ def main() -> int:
     seen: set[tuple[str, str]] = set()
     counts = {"no-run": [0, 0], "claim": [0, 0]}
     dropped: list[tuple[str, str, str]] = []
+    allowed = 0
+    added: list[tuple[str, str]] = []
     for path in paths:
         source_kind = "eval" if "claude-eval" in str(path) else "local"
         for kind, reply in bounces(path):
             if (kind, reply[:300]) in seen:
                 continue
             seen.add((kind, reply[:300]))
+            if kind == "allowed":
+                # DISCLAIMER_RE only widened, so only the claim rule can turn an allow into a bounce. Whether it
+                # does depends on the session's runs, which are not re-judged: this is an upper bound.
+                allowed += 1
+                if claims(new, reply) and not claims(base, reply):
+                    hit = new.CLAIM_RE.search(reply)
+                    context = reply[max(0, hit.start() - 160) : hit.end() + 80] if hit else reply[-400:]
+                    added.append((source_kind, re.sub(r"\s+", " ", context)))
+                continue
             if not stands(base, kind, reply):
                 continue  # the baseline would not have bounced it either: another rule did
             counts[kind][0] += 1
@@ -160,8 +189,14 @@ def main() -> int:
     print(f"check-evidence bounces replayed: {total}; dropped against {args.baseline}: {gone}")
     for kind, (n, d) in counts.items():
         print(f"  {kind}: {d} of {n}")
+    print(
+        f"turn-ending replies check-evidence allowed: {allowed}; newly read as a claim against {args.baseline}: "
+        f"{len(added)} (each bounces only if its session ran no check, or its last check failed)"
+    )
     for kind, source_kind, context in dropped:
         print(f"\n[{kind} dropped, {source_kind}] ...{context}")
+    for source_kind, context in added:
+        print(f"\n[claim added, {source_kind}] ...{context}")
     return 0
 
 
