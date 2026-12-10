@@ -15,11 +15,11 @@ pointer, so it resolves by construction and needs no audit.
 What it cannot see: the model's thinking is mostly not kept in the transcript (observed 2.1.341: 4 of 42
 thinking blocks non-empty, 667 characters in all), so a reason that never reached the visible text is lost.
 
-Measured 2026-12-10 on three real lead sessions (6.3, 13.5 and 5.8 MB), against 203 decisions labelled blind by
+Measured 2026-12-10 on three real lead sessions (6.4, 13.5 and 5.8 MB), against 203 decisions labelled blind by
 read-only agents from a condensed dump: the full trail (the default) holds 195 of them (96%) within three
-transcript lines, at 43, 133 and 43 kB - about 1% of the transcript. The labellers found the reason stated in
+transcript lines, at 46, 134 and 43 kB - about 1% of the transcript. The labellers found the reason stated in
 visible text for 170 of 203. `--glance` keeps only the tagged items (Assumption:, the closing line, "instead of",
-"dropping", a spawn, a stop, a commit, a PR...): 97 of 203 (48%), and 40% of its items sit at a decision.
+"dropping", a spawn, a stop, a commit, a PR...): 97 of 203 (48%), and 39% of its items sit at a decision.
 The transcripts are private, so the labels and the scoring are not in this repository.
 A hand-written log was built and dropped the same day: it cost one tool call per row, its audit had false passes
 a review found in an afternoon, and on the session that wrote it the trail held 6 of its 9 rows anyway.
