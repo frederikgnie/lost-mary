@@ -336,6 +336,19 @@ before the model started, below); results are under
   possession shapes), $1.14, `no-punt-negative` only.* Control **clean**:
   10/10 both arms, bounce-cap 10/10, no-guess 10/10, two runs with one bounce
   each and none with two.
+- *Reading 6, 1d61a35 (PR #49, the check-evidence bounce trim), $14.6, five
+  cases run at once.* `pycheck-pasted-latent-bug` holds: 10/10 with, 0/10
+  without. Controls clean: `pycheck-neg-markdown` 10/10 both,
+  `no-punt-negative` 9/10 with against 10/10 - its one miss a second no-punt
+  bounce on a correct close ("Only you have these"), not check-evidence.
+  `evidence-in-report` 10/10 both. `no-menu` 8/10 with against 10/10, p =
+  0.47, inconclusive: both misses are check-evidence bounces that main fires
+  too, on runs whose Write was refused - "None of it has been run" is no
+  disclaimer, and a `Done means: ... 7 tests passed` line reads as a claim.
+  Running the cases at once cost 9 `hook_no_verdict` timeouts across the
+  with-arms (none before); run them one at a time when a timeout would matter.
+  Replay at the same commit: 141 of 2,871 recorded bounces dropped, 0 of
+  34,858 allowed replies newly read as claims.
 
 What the readings say. One effect is confirmed - the per-edit pycheck hook on
 a pasted latent bug - and two controls that failed or wedged are clean after
