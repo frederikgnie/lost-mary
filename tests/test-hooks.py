@@ -7643,7 +7643,11 @@ expect("blocked overstates nothing -> allow", rc, ALLOW, err)
 rc, err = tc_verdict(PASSING, TC_REPORT + "\nVERDICT: failed")
 expect("failed overstates nothing -> allow", rc, ALLOW, err)
 rc, err = tc_verdict(PASSING, TC_REPORT + "\n**Verdict:** verified by reading the vendor docs, no run needed")
-expect("a prose verdict in lower case is no legacy VERIFIED -> allow", rc, ALLOW, err)
+expect_true(
+    "a prose verdict in lower case is no legacy VERIFIED: it asks for a VERDICT line, as main does",
+    rc == BLOCK and "ends without a verdict" in err,
+    err,
+)
 rc, err = tc_verdict(PASSING, TC_REPORT)
 expect_true(
     "a missing VERDICT asks for the graded levels",

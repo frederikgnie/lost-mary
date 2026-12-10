@@ -403,12 +403,25 @@ root = TMP / "apimain"
 write(root, "api.py", "from fastapi import FastAPI\napi = FastAPI()\n\n@api.get('/health')\ndef health():\n    pass\n")
 write(root, "main.py", "import uvicorn\nfrom api import api\n\nif __name__ == '__main__':\n    uvicorn.run(api)\n")
 write(root, "board.py", "from dash import Dash\napp = Dash(__name__)\n")
-write(root, "export.py", "from board import app\n\ndef main():\n    print(app.layout)\n\n" + MAIN_GUARD)
+write(
+    root,
+    "export.py",
+    "import subprocess\nfrom board import app\n\ndef main():\n    subprocess.run(['git', 'status'])\n"
+    "    print(app.layout)\n\n" + MAIN_GUARD,
+)
 found = {e.id: e for e in vs.scan(root)}
 svc = found.get("service-api")
 exported = found.get("dashboard-board")
+write(root, "ui.py", "import gradio as gr\ndemo = gr.Blocks()\n")
+write(root, "run_ui.py", "from ui import demo\n\ndef main():\n    demo.launch()\n\n" + MAIN_GUARD)
+gradio = {e.id: e for e in vs.scan(root)}.get("dashboard-ui")
 check(
-    "a script that only borrows a Dash app is not its launcher",
+    "a split-file Gradio app launches through the file that calls demo.launch()",
+    bool(gradio) and gradio.launch == "python -m run_ui",
+    str(gradio and gradio.launch),
+)
+check(
+    "a script that only borrows a Dash app (and shells out) is not its launcher",
     bool(exported) and exported.launch == "python -m board",
     str(exported and exported.launch),
 )

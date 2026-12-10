@@ -146,7 +146,7 @@ class FileFacts:
     cli_framework: str = ""
     has_main: bool = False
     servable: bool = False
-    runs_app: bool = False  # calls `.run()` / `.run_server()` on something
+    run_receivers: set[str] = field(default_factory=set)  # `x` of each `x.run()`, `.launch()`, `.serve()`
     ports: list[int] = field(default_factory=list)
     constants: dict[str, int] = field(default_factory=dict)  # module-level `NAME = <int>`, for ports
     port_default: int | None = None  # `add_argument("--port", default=...)`
@@ -253,6 +253,19 @@ def _imports(facts: FileFacts, package: str) -> bool:
     return any(name == package or name.startswith(f"{package}.") for name in facts.imports)
 
 
+def _runs(importer: FileFacts, app_file: FileFacts) -> bool:
+    """Whether `importer` runs an app it imported from `app_file`: `from app import app; app.run()` or
+    `import app; app.app.run()`."""
+    mod = app_file.module
+    if not mod:
+        return False
+    for receiver in importer.run_receivers:
+        head = receiver.split(".", 1)[0]
+        if f"{mod}.{head}" in importer.imports or receiver.startswith(f"{mod}.") or mod.endswith(f".{head}"):
+            return True
+    return False
+
+
 def _constructed_apps(facts: FileFacts) -> dict[str, str]:
     """The apps a constructor call made, without the Streamlit and Panel module stand-ins read_facts adds."""
     return {v: fw for v, fw in facts.apps.items() if (v, fw) not in {("st", "streamlit"), ("pn", "panel")}}
@@ -328,7 +341,8 @@ def _read_call(node: ast.Call, facts: FileFacts) -> None:
     elif attr == "servable" or (attr == "serve" and full.startswith(("pn.", "panel."))):
         facts.servable = True
     if attr in {"run", "run_server", "launch", "serve"}:
-        facts.runs_app = facts.runs_app or attr in {"run", "run_server"}
+        if "." in full:
+            facts.run_receivers.add(full.rsplit(".", 1)[0])
         given = next((k.value for k in node.keywords if k.arg in {"port", "server_port"}), None)
         port = _port_value(given, facts)
         if port is not None:
@@ -567,9 +581,9 @@ def scan(root: Path) -> list[Entry]:
         # Streamlit runs a script as __main__, so a main guard around st.* calls is no launcher of its own; only
         # a file that starts the server itself (it imports streamlit.web: `cli.main`, `bootstrap.run`) is.
         own_launcher = facts.has_main and (framework != "streamlit" or _imports(facts, "streamlit.web"))
-        # `app = Dash()` in app.py, run by `index.py` under its main guard: launch the runner - one that calls
-        # `.run()`, not an export script that only borrows the app.
-        runners = sorted(r for r in imported_by.get(facts.rel, set()) if by_rel[r].has_main and by_rel[r].runs_app)
+        # `app = Dash()` in app.py, run by `index.py` under its main guard: launch the runner - one that runs
+        # the imported app (`app.run()`, `demo.launch()`), not an export script that only borrows it.
+        runners = sorted(r for r in imported_by.get(facts.rel, set()) if by_rel[r].has_main and _runs(by_rel[r], facts))
         if framework == "streamlit" and not own_launcher:
             launch = f"{runner}streamlit run {facts.rel} --server.port {port} --server.headless true"
         elif framework == "panel" and not facts.has_main:
