@@ -140,7 +140,7 @@ def fake_gh(args: list[str], cwd: str | None = None) -> Any:
             "state": "OPEN",
             "labels": [{"name": name} for name in PR["labels"]],
             "body": PR["body"],
-            "changedFiles": PR.get("changed", changed_files()),
+            "changedFiles": PR["changed"] if "changed" in PR else changed_files(),
         }
     if args[:2] == ["pr", "list"]:
         return []
@@ -320,6 +320,9 @@ ps.GH_DIFF = saved
 PR["changed"] = 2
 ok, line = ps.review_status(pr_now())
 check("patch: a diff with another file count than gh's changedFiles (cut short) -> void", not ok, line)
+PR["changed"] = None
+ok, line = ps.review_status(pr_now())
+check("patch: an answer without changedFiles -> void, the count check is never skipped", not ok, line)
 del PR["changed"]
 
 git("switch", "-q", "--detach", H2)
@@ -352,13 +355,13 @@ B2 = commit("add a binary, other bytes", {})
 at("o/bin", "41", B2)
 ok, line = ps.review_status(pr_now())
 check(
-    "patch: a binary file's content changed -> void, naming that file",
-    code == 0 and not ok and "1 file(s) - bin.dat" in line,
+    "patch: a binary file -> no patch, the stamp covers its exact head only",
+    code == 0 and "covers this head only" in text and not ok and f"was reviewed at {B1[:9]}" in line,
     f"{text} | {line}",
 )
 check(
-    "patch: a binary chunk without blob ids gives no patch",
-    ps.file_id(b"diff --git a/x b/x\nBinary files a/x and b/x differ\n") is None,
+    "patch: a binary chunk gives no file id, blob ids or not",
+    ps.file_id(b"diff --git a/x b/x\nindex 2b3e020..1b6506d 100644\nBinary files a/x and b/x differ\n") is None,
 )
 
 git("switch", "-q", "--detach", "main")
@@ -448,7 +451,23 @@ section = ps.evidence_section(PR["body"])
 check("gate: ... a fence closes only on its own character", section is not None and "replay" in section, str(section))
 held, allow = merge("41", LM, T_NONE)
 check("gate: ... and on the stamp alone, pinned", held is None and allow is not None, f"{held} {allow}")
+PR["body"] = "## Summary\n```\n## Loosens a gate\npython scripts/replay-commands.py output goes here\n```\n"
+held, _ = merge("41", LM, T_OWN)
+check(
+    "gate: ... a template quoted in a fence is no section", held is not None and "its body has none" in held, str(held)
+)
 PR["body"] = ""
+for shape in ("gh pr merge --squash", "gh pr merge feat/x --squash", f"gh pr merge -R {LM} --squash"):
+    ps.PATCHES.clear()
+    held, _ = guard.merge_verdict(shape, T_OWN, "", str(REPO), False, "auto")
+    check(
+        f"gate: `{shape}` (no PR number) on its own review -> still held",
+        held is not None and "loosens-gate" in held,
+        str(held),
+    )
+PR["labels"] = []
+held, _ = guard.merge_verdict("gh pr merge --squash", T_OWN, "", str(REPO), False, "auto")
+check("gate: ... and without the label, its own review lets it through as before", held is None, str(held))
 
 
 # === 3. The heuristic on real diffs =============================================================================

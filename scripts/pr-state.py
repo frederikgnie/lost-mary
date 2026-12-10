@@ -22,21 +22,25 @@ patch is GitHub's diff of the head against its merge base with the PR's base
 (`gh api repos/<r>/compare/<base>...<head>`, the same source at stamp and merge
 time). A stamp records its `git patch-id --verbatim` and, per file, the sha1 of
 that file's part of the diff, byte for byte, without what a rebase moves: the
-`index` line's blob ids (a binary file keeps them - they are its content), a
+`index` line's blob ids, a
 rename's similarity percentage and the hunk headers. Hunk positions are not
 compared, as `git patch-id` does not: an identical hunk moved to another place
 with the same context keeps the stamp. A rebase that
 leaves that diff unchanged keeps the stamp - the patch was reviewed, not the
 base it now sits on: what landed on the base meanwhile is that base's own
-reviewed work, and CI runs on the merged result. Any change voids it, and the
+reviewed work, and CI runs on the merged result. The patch is what was
+reviewed, not the commits that carry it: a force-push of the same net diff in
+other commits (other messages, a change made and undone) keeps the stamp, and
+only a squash merge leaves those commits out of the base. Any change voids it, and the
 guard's refusal names the files that moved, so only those are reviewed again.
 Whitespace and line endings count (indentation is code in Python and YAML; a
 CRLF script fails under bash). A file that changed only in prose voids the stamp
 too - in this library the markdown is the agents' behaviour (roles, skills,
 global-CLAUDE.md), so "docs-only" is no lesser change; the refusal lists the
 moved file and its re-review is cheap. No patch - gh failing or out of time, a
-diff whose file count differs from gh's `changedFiles` (cut short), a binary
-file with no blob ids to tell contents apart - means the stamp covers its exact
+diff whose file count differs from gh's `changedFiles` (cut short) or comes
+without one, a binary file (the diff shows none of its bytes, and GitHub's
+abbreviated blob ids are no hash of them) - means the stamp covers its exact
 head only, as before patches were recorded.
 
 Gate loosening - the light version. A PR the reviewer found to loosen a gate (a
@@ -45,7 +49,8 @@ ENFORCEMENT.md) is labelled `loosens-gate`, and its body carries a `## Loosens a
 gate` section naming the replay or test run that shows what it now allows, and
 what it showed. The guard holds the merge of a labelled PR until that section is
 there, reading both from the `gh pr view` answer it already asks for - no call of
-its own. pstack's second step, a countersign from another session, is not built:
+its own; a merge naming no PR number (the branch's PR) asks gh which PR it
+is for that check alone. pstack's second step, a countersign from another session, is not built:
 `replay-merges.py` replays with gh off, so it cannot show one merge a
 countersign would have caught that a single review missed, and none of main's
 191 commits is a revert (2026-12-10) - no loosening is on record that one
@@ -205,9 +210,10 @@ def drain_notes() -> list[str]:
 
 
 def view(number: str, repo: str | None = None, cwd: str | None = None) -> Pr | None:
-    """PR `number` (of `repo`, else of the repository gh finds from `cwd`), or None when gh cannot say."""
+    """PR `number` (of `repo`, else of the repository gh finds from `cwd`), or None when gh cannot say. `number`
+    may also be a branch, or "" for the PR of the branch checked out in `cwd`."""
     fields = "number,url,headRefOid,headRefName,baseRefName,state,labels,body,changedFiles"
-    args = ["pr", "view", number, "--json", fields]
+    args = ["pr", "view", *([number] if number else []), "--json", fields]
     data = GH([*args, "-R", repo] if repo else args, cwd)
     if not isinstance(data, dict):
         return None
@@ -293,21 +299,19 @@ MOVES_WITH_REBASE = (b"index ", b"similarity index ", b"dissimilarity index ")
 
 def file_id(chunk: bytes) -> str | None:
     """One file's id: the sha1 of its part of the diff, byte for byte, without what a rebase moves - the `index`
-    line's blob ids, a rename's similarity percentage and the hunk headers (line numbers, function name). A binary
-    file keeps its `index` line: its blob ids are the only thing that tells one content from another, and a part
-    without one is None - no patch at all."""
+    line's blob ids, a rename's similarity percentage and the hunk headers (line numbers, function name). None for
+    a binary file - no patch at all, so the stamp covers its exact head only: the diff shows no bytes of it, and
+    GitHub's abbreviated blob ids (7 hex digits) are no hash of the content."""
     lines = lines_of(chunk)
     if b"\nBinary files " in chunk or b"\nGIT binary patch" in chunk:
-        if not any(line.startswith(b"index ") for line in lines):
-            return None
-        return "bin:" + hashlib.sha1(chunk).hexdigest()
+        return None
     kept = [line for line in lines if not line.startswith(MOVES_WITH_REBASE)]
     return hashlib.sha1(HUNK_HEADER.sub(b"@@", b"".join(kept))).hexdigest()
 
 
 def patch_from_diff(diff: bytes, repo: str = "", hits: bool = False) -> Patch | None:
     """The patch of a unified diff: its `git patch-id --verbatim`, one id per file and - with `hits`, for a stamp
-    only - the gate surfaces it touches. None for an empty diff, a binary file without blob ids, or when git
+    only - the gate surfaces it touches. None for an empty diff, a binary file, or when git
     cannot hash it."""
     files = split_files(diff)
     if not files:
@@ -328,7 +332,7 @@ def patch_of(pr: Pr, hits: bool = False) -> Patch | None:
         url = f"repos/{pr.repo}/compare/{quote(pr.base, safe='/')}...{pr.head}"
         diff = GH_DIFF(["api", "-H", "Accept: application/vnd.github.diff", url], None)
         patch = patch_from_diff(diff, pr.repo, hits) if diff else None
-        if patch is not None and pr.files is not None and len(patch.files) != pr.files:
+        if patch is not None and len(patch.files) != pr.files:
             NOTES.append(f"the diff of {pr.repo}#{pr.number} has {len(patch.files)} file(s), gh counts {pr.files}")
             patch = None
         if patch is None:
@@ -592,7 +596,14 @@ def evidence_section(body: str) -> str | None:
     the section then stops at the first heading, fenced or not. A keyword gate by design - "no tests were run"
     passes it; the label and the reviewer are the control, the section is where their evidence must be written."""
     lines = body.replace("\r\n", "\n").split("\n")
-    start = next((i for i, line in enumerate(lines) if EVIDENCE_HEADING.fullmatch(line)), None)
+    start, fence = None, ""
+    for i, line in enumerate(lines):  # the heading itself must stand outside a fence: a quoted template is no section
+        mark = line.lstrip()[:3]
+        if mark in ("```", "~~~") and (not fence or mark == fence):
+            fence = "" if fence else mark
+        elif not fence and EVIDENCE_HEADING.fullmatch(line):
+            start = i
+            break
     if start is None:
         return None
     rest = lines[start + 1 :]

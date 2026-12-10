@@ -282,8 +282,8 @@ STAMP_SHAPE = (
 )
 STAMP_PIN = (
     "guard-shared-checkouts: held - this merge rests on another session's review stamp, and outside auto mode nothing "
-    "pins it to the reviewed head: add `--match-head-commit {sha}` to the `gh pr merge`, so a push after the review "
-    "makes GitHub refuse it instead of merging unreviewed commits."
+    "pins it to the head the stamp covers: add `--match-head-commit {sha}` to the `gh pr merge`, so a push after this "
+    "check makes GitHub refuse it instead of merging unreviewed commits."
 )
 # A transcript's conversation records. 2.1.300+ also writes `api-request-blob` records - a later copy of each
 # request's tool calls and results, with no cwd and no timestamp - and `api-request-shape` ones whose tool
@@ -1619,6 +1619,16 @@ def pr_key(tokens: list[str], where: str) -> tuple[str, str]:
     time, so each gets a fresh key: never the same PR, not even as itself - the strict side. Redirections
     (`2>&1`, `> out`) and flag values are skipped.
     """
+    repo, ref = merge_ref(tokens)
+    number = PR_NUMBER.fullmatch(ref)
+    literal_repo = bool(repo) and not re.search(r"[$`{%]", repo)
+    if number and (literal_repo or (not repo and where != "?")):
+        return (repo.lower() if repo else f"@{where}", number.group(1))
+    return ("?", uuid.uuid4().hex)
+
+
+def merge_ref(tokens: list[str]) -> tuple[str, str]:
+    """(repository, PR reference) as a merge writes them - a PR URL split into both; either may be ""."""
     args = gh_args(tokens) or []
     repo = ref = env_repo = ""
     if merge_kind(tokens) == "api":
@@ -1647,11 +1657,7 @@ def pr_key(tokens: list[str], where: str) -> tuple[str, str]:
         if found := PR_URL.search(ref):
             repo, ref = found.group(1), found.group(2)
         repo = repo or env_repo
-    number = PR_NUMBER.fullmatch(ref)
-    literal_repo = bool(repo) and not re.search(r"[$`{%]", repo)
-    if number and (literal_repo or (not repo and where != "?")):
-        return (repo.lower() if repo else f"@{where}", number.group(1))
-    return ("?", uuid.uuid4().hex)
+    return repo, ref
 
 
 def merges_in(command: str, cwd: str, powershell: bool = False) -> list[tuple[list[str], str]]:
@@ -1897,19 +1903,20 @@ def homes_branches() -> frozenset[str]:
 
 class Allow(NamedTuple):
     reason: str
-    command: str  # the call as it will run: pinned to the stamped head with --match-head-commit
+    command: str  # the call as it will run: pinned with --match-head-commit to the head the stamp covers
 
 
 def merge_verdict(
     command: str, transcript: str, current: str = "", cwd: str = "", powershell: bool = False, mode: str = ""
 ) -> tuple[str | None, Allow | None]:
     """(block message, allow) for a call. A merge auto mode would refuse - unclear, chained, through the API, into
-    a merged base, or unreviewed - is held. A merge whose PR carries a review stamp for its current head:
-      * in auto mode (`mode`, the payload's permission_mode) it is answered with an allow pinned to the stamped
-        head - `--match-head-commit <sha>` appended, so a push between this check and the merge makes GitHub
-        refuse it - when it stands alone (a `cd` before it at most) and ends the call. Any other shape would
-        reach the classifier as an unreviewed merge of a PR this session did not open, be refused, and latch
-        the session: held, with the shape to use - unless this session reviewed the PR itself, as before.
+    a merged base, or unreviewed - is held. A merge whose PR carries a review stamp for its current patch:
+      * in auto mode (`mode`, the payload's permission_mode) it is answered with an allow pinned to the PR's
+        head as gh reports it now - `--match-head-commit <sha>` appended, so a push between this check and the
+        merge makes GitHub refuse it - when it stands alone (a `cd` before it at most) and ends the call. Any
+        other shape would reach the classifier as an unreviewed merge of a PR this session did not open, be
+        refused, and latch the session: held, with the shape to use - unless this session reviewed the PR
+        itself, as before.
       * in any other mode no allow is printed (a prompt, or none at all), so the call must carry the pin itself.
     """
     stamped: list[tuple[str, str, str]] = []
@@ -1958,9 +1965,9 @@ def check_merge(
     stamped: list[tuple[str, str, str]] | None = None,
 ) -> str | None:
     """The block message for a merge auto mode would refuse - in a call that does not parse cleanly, chained,
-    through the API, into a merged base, or unreviewed - else None. A review stamp for the PR's current head and
+    through the API, into a merged base, or unreviewed - else None. A review stamp for the PR's current patch and
     base (pr-state.py) stands in for a review in this session - not for `--auto` or `--admin`, which could merge
-    later commits; (its line, the stamped sha) is appended to `stamped`."""
+    later commits; (its line, the head it covers) is appended to `stamped`."""
     # An unclear call: a merge that heads any naive chunk is held (a merge only named in prose is not).
     if (why := unclear(command, powershell)) and any(merge_kind(t) for t in naive_segments(command)):
         return MERGE_UNCLEAR.format(open=why)
@@ -1984,7 +1991,10 @@ def check_merge(
     if here is not None and native_dir(here) is None:
         target = None  # a directory no subprocess can enter: gh would answer for wherever the hook runs
     repo = (target[1] or origin_repo(here)) if target else None  # gh's own answer replaces it below
-    module = pr_state() if target else None
+    module = pr_state() if found else None
+    if module is not None and target is None and (native := native_dir(here)) is not None:
+        if gate := unnamed_gate(module, only, native):
+            return gate
     if module is not None and target is not None:
         pr = module.view(*target)
         for note in module.drain_notes():
@@ -2013,6 +2023,24 @@ def check_merge(
     if reviewed_for(Path(transcript), current, found, command, False, repo) is False:
         return MERGE_UNREVIEWED + (f" Recorded: {status}." if status else "")
     return None
+
+
+def unnamed_gate(module: Any, tokens: list[str], native: str) -> str | None:
+    """The `loosens-gate` hold for a merge naming no literal PR - no argument (the branch's PR) or a branch name:
+    gh is asked which PR that is, in the directory the merge runs in, for its label and body only - a review stamp
+    still covers a literal PR alone. A variable or substitution names nothing gh can be asked about now, and an
+    answer gh cannot give is a notice, not a hold: the session's own review is what such a merge rests on."""
+    repo, ref = merge_ref(tokens)
+    if re.search(r"[$`{%]", repo + ref):
+        return None
+    pr = module.view(ref, repo or None, native)
+    for note in module.drain_notes():
+        notice(note)
+    if pr is None:
+        notice("gh cannot say which PR this merge names - its `loosens-gate` label was not checked")
+        return None
+    gate = module.gate_hold(pr) if pr.state == "OPEN" else None
+    return MERGE_GATE.format(number=pr.number, why=gate) if gate else None
 
 
 def option_value(args: list[str], *names: str) -> str | None:
@@ -2222,7 +2250,7 @@ def main() -> int:
 
 def permit(allow: Allow | None, tool_input: dict[str, Any]) -> int:
     """Exit 0, telling auto mode the call may run when `allow` is given: a merge whose PR carries a review stamp
-    for its current head, run as `allow.command` (pinned to that head). The user's auto-mode allow rule covers only
+    for its current patch, run as `allow.command` (pinned to that head). The user's auto-mode allow rule covers only
     a PR the session itself opened; the stamp is the review another session ran (docs, hooks-guide: the hook's
     decision takes precedence over the classifier's; updatedInput replaces the whole input)."""
     if allow:
