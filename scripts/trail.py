@@ -41,7 +41,7 @@ import re
 import sys
 import unicodedata
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -100,7 +100,13 @@ SKIP_PROMPT = re.compile(
     re.IGNORECASE,
 )
 ANSWERED_TOOLS = frozenset({"AskUserQuestion", "ExitPlanMode"})  # their result is the user's answer
-REFUSED = "doesn't want to proceed"  # a call the user refused; any reason follows "the user said:"
+# A call the user refused: the marker opens the result (a test run that prints it is not a refusal); any reason
+# follows "the user said:".
+REFUSED = "The user doesn't want to proceed"
+HEREDOC_BODY = re.compile(r"""(<<-?\s*['"]?(\w+)['"]?[^\n]*\n)(.*?)(?=\n\s*\2\b|\Z)""", re.DOTALL)
+HERE_STRING = re.compile(r"""(@['"])(.*?)(?=['"]@|\Z)""", re.DOTALL)
+QUOTED = re.compile(r""""(?:[^"\\]|\\.)*"|'[^']*'""")
+SEPARATOR = re.compile(r"&&|\|\||[;|\n]")
 KIND_RANK = {"close": 0, "assumption": 1, "done-means": 2, "override": 3, "drop": 4, "decision": 5}
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL | re.IGNORECASE)
 WHAT_CHARS = 240
@@ -114,13 +120,14 @@ class Item:
     kind: str
     what: str
     cue: str = ""  # for a block of words: the line that earned its tag
+    tags: dict[str, str] = field(default_factory=dict)  # every tag the block earned -> the line that earned it
 
 
 def clean(text: str, limit: int) -> str:
     """One line, bounded, with no control or format characters (C0, C1, bidi overrides): transcript text is data."""
-    flat = CONTROL.sub(" ", " ".join(str(text).split()))
+    flat = CONTROL.sub(" ", " ".join(str(text)[: limit * 2 + 200].split()))  # cut first: the pass below is slow
     flat = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf") else ch for ch in flat)
-    return flat[:limit].strip()
+    return " ".join(flat.split())[:limit].strip()
 
 
 def claude_dir() -> Path:
@@ -172,17 +179,41 @@ def prompt_text(record: dict[str, Any]) -> str:
     return "" if not text.strip() or SKIP_PROMPT.match(text) else text
 
 
-def commit_subject(command: str) -> str:
-    """The subject of a `git commit`: the first -m value, else the first line of a heredoc message."""
-    commit = GIT_COMMIT.search(command)
-    rest = command[commit.end() :] if commit else command
-    match = COMMIT_M.search(rest)
-    if match:
+def blank(match: re.Match[str], keep: tuple[int, ...]) -> str:
+    """The match with every group not in `keep` replaced by spaces of the same length: indices stay valid."""
+    out = match.group(0)
+    for group in range(1, (match.lastindex or 0) + 1):
+        if group in keep or match.group(group) is None:
+            continue
+        a, b = match.start(group) - match.start(0), match.end(group) - match.start(0)
+        out = out[:a] + " " * (b - a) + out[b:]
+    return out
+
+
+def scrub(command: str) -> str:
+    """The command with heredoc bodies, here-strings and quoted text blanked to spaces, same length: a commit
+    message or an echo that names `gh pr create` is not a call of it."""
+    command = HEREDOC_BODY.sub(lambda m: blank(m, (1, 2)), command)
+    command = HERE_STRING.sub(lambda m: blank(m, (1,)), command)
+    return QUOTED.sub(lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1], command)
+
+
+def commit_subject(command: str, scrubbed: str, start: int) -> str:
+    """The subject of the `git commit` whose verb ends at `start`: its -m value, else its heredoc's first line.
+
+    Both are searched only within the commit's own shell segment, so `&& python -m pytest` is not a subject.
+    """
+    stop = SEPARATOR.search(scrubbed, start)
+    end = stop.start() if stop else len(command)
+    match = COMMIT_M.search(command, start)
+    if match and match.start() < end:
         value = next((g for g in match.groups() if g is not None), "")
         if value and not value.startswith("$("):
             return value.splitlines()[0] if value.strip() else "commit"
-    heredoc = HEREDOC.search(rest)
-    return heredoc.group(1) if heredoc and heredoc.group(1).strip() else "commit"
+    heredoc = HEREDOC.search(command, start)
+    if heredoc and heredoc.start() < end:  # `-F - <<EOF` and `-m "$(cat <<EOF` both open inside the segment
+        return heredoc.group(1) if heredoc.group(1).strip() else "commit"
+    return "commit"
 
 
 def tool_items(name: str, tool_input: dict[str, Any]) -> list[tuple[str, str]]:
@@ -207,12 +238,14 @@ def tool_items(name: str, tool_input: dict[str, Any]) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     if name in SHELL_TOOLS:
         command = str(tool_input.get("command", ""))
-        if GIT_COMMIT.search(command):
-            found.append(("commit", commit_subject(command)))
-        pr = PR_CALL.search(command)
+        scrubbed = scrub(command)
+        commit = GIT_COMMIT.search(scrubbed)
+        if commit:
+            found.append(("commit", commit_subject(command, scrubbed, commit.end())))
+        pr = PR_CALL.search(scrubbed)
         if pr:
             found.append(("pr", f"gh pr {pr.group(1)}: {clean(command[pr.start() :], 160)}"))
-        revert = REVERT_CALL.search(command)
+        revert = REVERT_CALL.search(scrubbed)
         if revert:
             found.append(("revert", clean(command[revert.start() :], 160)))
     return found
@@ -238,18 +271,19 @@ def answers(record: dict[str, Any], asked: dict[str, str]) -> Iterator[str]:
         tool = asked.pop(str(item.get("tool_use_id")), None)
         if tool is not None:
             yield f"{tool}: {text}"
-        elif item.get("is_error") and REFUSED in text:
+        elif item.get("is_error") and text.lstrip().startswith(REFUSED):
             reason = text.split("the user said:", 1)[1] if "the user said:" in text else ""
             yield f"refused a call{': ' + reason if reason.strip() else ''}"
 
 
-def text_kind(text: str) -> tuple[str, str]:
-    """(tag, the line that earned it) for a block of the lead's words; ("text", "") when no line matches.
+def text_tags(text: str) -> dict[str, str]:
+    """Every tag a block of the lead's words earns -> the first line that earned it; {} when none does.
 
-    The highest-ranked tag wins wherever it sits: a closing report that mentions "instead of" early is still a close.
+    A line earns the first pattern it matches; a block keeps every tag, so an `Assumption:` beside a `DONE:` line
+    is found under either. The block's kind is its highest-ranked tag (`KIND_RANK`), wherever that line sits.
     """
     fenced = False
-    best: tuple[str, str] | None = None
+    tags: dict[str, str] = {}
     for raw in text.splitlines():
         line = raw.strip()
         if line.startswith("```"):
@@ -258,10 +292,10 @@ def text_kind(text: str) -> tuple[str, str]:
         if not line or fenced:  # quoted output is not the lead's own words
             continue
         for kind, pattern in TEXT_KINDS:
-            if pattern.search(line) and (best is None or KIND_RANK[kind] < KIND_RANK[best[0]]):
-                best = (kind, line)
+            if pattern.search(line):
+                tags.setdefault(kind, line)
                 break
-    return best or ("text", "")
+    return tags
 
 
 def extract(path: Path) -> list[Item]:
@@ -269,7 +303,8 @@ def extract(path: Path) -> list[Item]:
     items: list[Item] = []
     asked: dict[str, str] = {}  # tool_use id -> tool name, for calls whose result is the user's answer
     for number, record in records(path):
-        ts = clean(str(record.get("timestamp", ""))[:16].replace("T", " "), 16)
+        stamp = clean(str(record.get("timestamp", ""))[:16].replace("T", " "), 16)
+        ts = f"{stamp}Z" if stamp else ""
         if record.get("type") == "user":
             text = prompt_text(record)
             if text:
@@ -288,8 +323,9 @@ def extract(path: Path) -> list[Item]:
             if block.get("type") in ("text", "thinking"):  # thinking is mostly redacted; when kept, it is a reason
                 text = str(block.get("text") or block.get("thinking") or "")
                 if text.strip():
-                    kind, line = text_kind(text)
-                    items.append(Item(number, ts, kind, clean(text, TEXT_CHARS), clean(line, WHAT_CHARS)))
+                    tags = {k: clean(v, WHAT_CHARS) for k, v in text_tags(text).items()}
+                    kind = min(tags, key=KIND_RANK.__getitem__) if tags else "text"
+                    items.append(Item(number, ts, kind, clean(text, TEXT_CHARS), tags.get(kind, ""), tags))
             elif block.get("type") == "tool_use":
                 tool_input = block.get("input") if isinstance(block.get("input"), dict) else {}
                 name = str(block.get("name"))
@@ -342,6 +378,10 @@ def main(argv: list[str]) -> int:
     total = len(items)
     if args.kinds:
         keep = {k.strip() for k in args.kinds.split(",")}
+        for item in items:  # show the line that earned the asked-for tag, not the block's best one
+            asked_for = [k for k in item.tags if k in keep and k != item.kind]
+            if item.kind not in keep and asked_for:
+                item.kind, item.cue = asked_for[0], item.tags[asked_for[0]]
         items = [i for i in items if i.kind in keep]
     if args.glance:
         items = [i for i in items if i.kind != "text"]

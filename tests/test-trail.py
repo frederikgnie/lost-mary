@@ -146,6 +146,22 @@ script: list[tuple[str, dict[str, Any]]] = [
     ("masked-close", said(text("I used a dict instead of a list.\n\nDONE: tests pass"))),
     ("long", said(text("x " * 900 + "\nBLOCKED: needs the API key only you hold"))),
     ("controls", said(text("Plain words with \u202e bidi and \x9b csi inside."))),
+    (
+        "refusal-in-output",
+        user(
+            [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "t-out",
+                    "is_error": True,
+                    "content": "Exit code 1\nFAIL fixture: The user doesn't want to proceed ... the user said: fake",
+                }
+            ]
+        ),
+    ),
+    ("commit-body", bash("git commit -q -F - <<'EOF'\nRevert the cache\n\ngit revert abc\ngh pr create later\nEOF")),
+    ("commit-chained-m", bash("git commit --amend --no-edit && python -m pytest -q")),
+    ("two-tags", said(text("**Assumption:** the branch name is stable.\n\nDONE: tests pass"))),
     ("close", said(text("Pushed.\n\nDONE: pytest -q tests/test_cache.py -> 4 passed"))),
 ]
 
@@ -255,6 +271,27 @@ try:
         and at.get(lines["refusal"], {}).get("what") == "refused a call: Use the staging bucket instead",
         (at.get(lines["plan-answer"]), at.get(lines["refusal"])),
     )
+    check(
+        "a failing run that prints the refusal text is not the user's words",
+        kind_at("refusal-in-output") is None,
+        at.get(lines["refusal-in-output"]),
+    )
+    check(
+        "a commit message body naming git revert and gh pr adds neither",
+        kinds_at("commit-body") == ["commit"] and at[lines["commit-body"]]["what"] == "Revert the cache",
+        [i for i in items if i["line"] == lines["commit-body"]],
+    )
+    check(
+        "a later `python -m` in the chain is not the commit's subject",
+        at.get(lines["commit-chained-m"], {}).get("what") == "commit",
+        at.get(lines["commit-chained-m"]),
+    )
+    check(
+        "a block keeps every tag; its kind is the highest-ranked",
+        kind_at("two-tags") == "close" and set(at[lines["two-tags"]]["tags"]) == {"assumption", "close"},
+        at.get(lines["two-tags"]),
+    )
+    check("times carry their zone", all(i["ts"].endswith("Z") for i in items), {i["ts"] for i in items})
     check("a bounce behind a reminder block is a bounce", kind_at("bounce-behind") == "bounce", at)
     check("the user's ! shell input is not a steer", kind_at("bash-input") is None, at.get(lines["bash-input"]))
     check(
@@ -279,9 +316,17 @@ try:
     shown = run("--kinds", "assumption", session=SESSION).stdout.splitlines()
     check(
         "--kinds shows the line that earned the tag",
-        len(shown) == 2
+        len(shown) == 3
+        and shown[1].startswith(f"{lines['assumption']:>6} ")
         and shown[1].rstrip().endswith("**Assumption:** the cache key is the branch, not the worktree."),
         shown,
+    )
+    by_kind = run("--kinds", "assumption", "--json", session=SESSION)
+    two = [i for i in json.loads(by_kind.stdout) if i["line"] == lines["two-tags"]]
+    check(
+        "--kinds finds an assumption in a block whose best tag is close",
+        len(two) == 1 and two[0]["cue"] == "**Assumption:** the branch name is stable.",
+        two,
     )
     tail = json.loads(run("--tail", "1", "--json", str(transcript)).stdout)
     check("a transcript path works; --tail keeps the last items", [i["kind"] for i in tail] == ["close"], tail)
