@@ -658,22 +658,20 @@ CLAUSE_START = re.compile(r"[;!?:,]|\.(?=\s)|\s[-\u2013\u2014]\s")
 # The operating rules ask for a "Done means: <check>" line before the work; reading 6 of PR #49 bounced one
 # ("**Done means:** `python -m pytest test_logsince.py -q` reports 7 tests passed") as a claimed pass.
 DONE_MEANS_START = re.compile(r"\W{0,6}done\s+means\W{0,6}", re.IGNORECASE)
-# A Done-means line that also states its result is a claim: "... reports 7 passed - and it does: 7 passed",
-# "... -> met", "... (verified)" (review of PR #51). Only the bare predicate is skipped.
+# A Done-means line that also states its result is a claim. Only explicit result markers count (two reviews of
+# PR #51): an arrow ("-> met"), "met", "and it does", a check mark, "(passed)" / "(verified)". Words that also
+# occur inside a predicate ("holds", "when done", "verified"), or a second check after a comma, do not.
 DONE_RESULT = re.compile(
-    r"->|=>|\N{RIGHTWARDS ARROW}|\b(?:met|it\s+does|they\s+do|confirmed|verified|holds|held|satisfied|yes|done)\b",
+    r"->|=>|\N{RIGHTWARDS ARROW}|\N{WHITE HEAVY CHECK MARK}|\N{CHECK MARK}|\N{HEAVY CHECK MARK}"
+    r"|\((?:pass(?:es|ed)?|verified|confirmed|met)\)|\bmet\b|\b(?:and\s+)?(?:it\s+does|they\s+do)\b",
     re.IGNORECASE,
 )
 
 
 def is_bare_predicate(line: str) -> bool:
-    """A "Done means: <check>" line that names the check and says nothing about its result."""
+    """A "Done means: <check>" line that names the check and states no result."""
     start = DONE_MEANS_START.match(line)
-    if start is None:
-        return False
-    parts = CLAUSE_START.split(line[start.end() :], maxsplit=1)
-    tail = parts[1] if len(parts) > 1 else ""
-    return not DONE_RESULT.search(line[start.end() :]) and not CLAIM_RE.search(tail)
+    return start is not None and not DONE_RESULT.search(line, start.end())
 
 
 def claims_validation(message: str) -> bool:
@@ -687,8 +685,10 @@ def claims_validation(message: str) -> bool:
             inside = [b for a, b in disclaimed if a < match.end() and match.start() < b]
             if inside:
                 # The claim is the disclaimer's own object ("I haven't run the tests, so ... they pass"); look
-                # again after the disclaimer, so "None of the tests have been run yet; ruff is clean" still claims.
-                pos = max(max(inside), match.start() + 1)
+                # again from the next clause, so "None of the tests have been run yet; ruff is clean" still claims
+                # and "I haven't run the tests or ruff, so I can't say they're clean" still does not.
+                nxt = CLAUSE_START.search(line, max(inside))
+                pos = nxt.end() if nxt else len(line)
                 continue
             window = line[max(0, match.start() - 40) : match.start()]
             lead = re.split(r"(?<=[.!?;])\s", window)[-1]  # a lead-in never reaches into the previous sentence
@@ -701,6 +701,8 @@ def claims_validation(message: str) -> bool:
 
 def decide(message: str, evidence: Evidence) -> str | None:
     """Return the block reason, or None to allow."""
+    # Known gap, as on main (review of PR #51): the witness path holds only edits whose PostToolUse or
+    # PostToolUseFailure fired, so a refusal that fires neither leaves `attempted` empty there too.
     if not evidence.edited and not evidence.attempted:
         return None
 

@@ -324,7 +324,7 @@ USER_POSSESSES = re.compile(
 )
 DECIDED = re.compile(
     # plurals and "options" since "these/those" became possession pronouns (review of PR #51)
-    r"\b(?:decid\w*|decision|choices?|options?|trade-?offs?|(?:your|the)\s+call|choos\w*|approv\w*|sign-?off"
+    r"\b(?:decid\w*|decision|choices?|options?|trade-?offs?|your\s+call|the\s+call\s+(?:on|is)\b|choos\w*|approv\w*|sign-?off"
     r"|go[- ]?ahead|permission|review\w*|merg\w*|ship\w*|prefer\w*|whether\s+to|which\s+of"
     r"|final\s+(?:say|word)|say\s+on)\b",
     re.IGNORECASE,

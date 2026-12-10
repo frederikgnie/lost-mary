@@ -1010,8 +1010,14 @@ for text, want in [
         True,
     ),
     ("Done means: `pytest -q` passes (verified).", True),
+    ("**Done means:** `pytest -q` passes \N{WHITE HEAVY CHECK MARK}", True),
+    # second review: several checks after commas, or "when done", are still the bare predicate
+    ("Done means: `pytest -q` passes, `ty check` reports no errors.", False),
+    ("Done means: `pytest -q` passes when done.", False),
+    ("Done means: `uv run pytest -q` passes and the DST invariant holds.", False),
     # a disclaimer hides only its own object, not a later claim on the same line
     ("None of the tests have been run yet; ruff is clean.", True),
+    ("I haven't run the tests or ruff, so I can't say they're clean.", False),
 ]:
     expect_true(f"claims_validation({text!r}) == {want}", ce.claims_validation(text) is want, text)
 for path, want in [
@@ -3106,6 +3112,8 @@ BACKED = [
     "BLOCKED: only you have access to a copy of the letter.",
     "BLOCKED: I won't choose a cut-off time myself: it is in your membership letter, which only you have.",
     "BLOCKED: I reviewed every file here; the cut-off is only in your membership letter, which only you have.",
+    # second review of PR #51: "the call" as a noun is no decision
+    "BLOCKED: the call to the broker needs the token from your vault, which only you have.",
     # Reading 6 of PR #49 (2026-12-10): a second bounce on this correct close ("these" after the named thing).
     "BLOCKED: I need the exact cut-off time and timezone from the clearing house's letter, plus the server's cron "
     "timezone if it differs. Only you have these; you told me they aren't in any file here and can't be looked up.",
