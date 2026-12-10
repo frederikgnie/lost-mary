@@ -291,6 +291,9 @@ class Evidence:
     edited: list[str] = field(default_factory=list)
     runs: list[Run] = field(default_factory=list)
     calls: list[Run] = field(default_factory=list)  # every Bash/PowerShell call, validation or not (kind "call")
+    # Every edit tried, refused or not. `edited` (confirmed edits) drives the no-run rule; `attempted` keeps the
+    # claim rules on for a subagent whose Write was refused: "all 7 tests pass" with nothing run still bounces.
+    attempted: list[str] = field(default_factory=list)
 
 
 def classify(command: str) -> list[tuple[str, str]]:
@@ -399,8 +402,10 @@ def evidence_from(records: Iterable[dict[str, Any]]) -> Evidence:
                     # An edit counts once its result is back without an error: a refused or failed Write changed
                     # nothing (reading 6 of PR #49: two refused Writes bounced as "changed 2 files, ran nothing").
                     target = use[1].get("file_path") or use[1].get("notebook_path")
-                    if isinstance(target, str) and not item.get("is_error"):
-                        evidence.edited.append(target)
+                    if isinstance(target, str):
+                        evidence.attempted.append(target)
+                        if not item.get("is_error"):
+                            evidence.edited.append(target)
                     continue
                 if use is None or use[0] not in RUN_TOOLS:
                     continue
@@ -492,6 +497,8 @@ def evidence_from_witness(lines: Iterable[dict[str, Any]], prompt_id: str | None
         tool = line.get("tool")
         if tool in EDIT_TOOLS:
             target = line.get("file_path")
+            if isinstance(target, str):
+                evidence.attempted.append(target)
             if succeeded and isinstance(target, str) and target not in seen:
                 seen.add(target)
                 evidence.edited.append(target)
@@ -650,21 +657,43 @@ CLAUSE_START = re.compile(r"[;!?:,]|\.(?=\s)|\s[-\u2013\u2014]\s")
 
 # The operating rules ask for a "Done means: <check>" line before the work; reading 6 of PR #49 bounced one
 # ("**Done means:** `python -m pytest test_logsince.py -q` reports 7 tests passed") as a claimed pass.
-DONE_MEANS_START = re.compile(r"\W{0,6}done\s+means\b", re.IGNORECASE)
+DONE_MEANS_START = re.compile(r"\W{0,6}done\s+means\W{0,6}", re.IGNORECASE)
+# A Done-means line that also states its result is a claim: "... reports 7 passed - and it does: 7 passed",
+# "... -> met", "... (verified)" (review of PR #51). Only the bare predicate is skipped.
+DONE_RESULT = re.compile(
+    r"->|=>|\N{RIGHTWARDS ARROW}|\b(?:met|it\s+does|they\s+do|confirmed|verified|holds|held|satisfied|yes|done)\b",
+    re.IGNORECASE,
+)
+
+
+def is_bare_predicate(line: str) -> bool:
+    """A "Done means: <check>" line that names the check and says nothing about its result."""
+    start = DONE_MEANS_START.match(line)
+    if start is None:
+        return False
+    parts = CLAUSE_START.split(line[start.end() :], maxsplit=1)
+    tail = parts[1] if len(parts) > 1 else ""
+    return not DONE_RESULT.search(line[start.end() :]) and not CLAIM_RE.search(tail)
 
 
 def claims_validation(message: str) -> bool:
     """Whether the message reports a passing check, as opposed to predicting one."""
     for line in strip_negative_lines(message).splitlines():
-        if DONE_MEANS_START.match(line) and not re.search(r"\bmet\b", line, re.IGNORECASE):
+        if is_bare_predicate(line):
             continue  # "Done means: pytest reports 7 passed" states the check to run, not its result
         disclaimed = [(d.start(), d.end()) for d in DISCLAIMER_RE.finditer(line)]
-        for match in CLAIM_RE.finditer(line):
-            if any(a < match.end() and match.start() < b for a, b in disclaimed):
-                continue  # the claim is the disclaimer's own object: "I haven't run the tests, so ... they pass"
+        pos = 0
+        while (match := CLAIM_RE.search(line, pos)) is not None:
+            inside = [b for a, b in disclaimed if a < match.end() and match.start() < b]
+            if inside:
+                # The claim is the disclaimer's own object ("I haven't run the tests, so ... they pass"); look
+                # again after the disclaimer, so "None of the tests have been run yet; ruff is clean" still claims.
+                pos = max(max(inside), match.start() + 1)
+                continue
             window = line[max(0, match.start() - 40) : match.start()]
             lead = re.split(r"(?<=[.!?;])\s", window)[-1]  # a lead-in never reaches into the previous sentence
             if PREDICTION_LEAD.search(lead) or PREDICTION_NEAR.search(CLAUSE_START.split(window)[-1] + match.group(0)):
+                pos = match.end()
                 continue
             return True
     return False
@@ -672,7 +701,7 @@ def claims_validation(message: str) -> bool:
 
 def decide(message: str, evidence: Evidence) -> str | None:
     """Return the block reason, or None to allow."""
-    if not evidence.edited:
+    if not evidence.edited and not evidence.attempted:
         return None
 
     last_by_kind: dict[str, Run] = {}
@@ -948,12 +977,16 @@ def needs_validation(paths: list[str]) -> list[str]:
 
     A session's scratchpad (a `scratchpad` folder under the temp directory) is not the project either: no project
     check covers a throwaway commit message, a wrapper script or a summary helper there, and on 2026-12-10 the
-    lead was bounced twice for exactly those. A `scratchpad` folder inside a repository still counts.
+    lead was bounced twice for exactly those. A `scratchpad` folder inside a repository still counts, also one
+    cloned under a folder named temp: the pattern is anchored on Claude Code's own layout (`<temp>/claude/<one to
+    three folders>/scratchpad/`). Trade-off, accepted (review of PR #51): a scratchpad script that the lead runs to
+    rewrite project files used to bounce by accident, as "the script was edited and nothing ran"; edits made
+    through a shell were never tracked, and the wrapper-script bounces this drops were far more common.
     """
     return [p for p in paths if not is_prose(p) and not SCRATCH_PATH.search(p.replace("\\", "/"))]
 
 
-SCRATCH_PATH = re.compile(r"(?:^/tmp/|/temp/).*/scratchpad/", re.IGNORECASE)
+SCRATCH_PATH = re.compile(r"(?:^/tmp/|/appdata/local/temp/)claude[^/]*/(?:[^/]+/){1,3}scratchpad/", re.IGNORECASE)
 
 
 def is_prose(path: str) -> bool:

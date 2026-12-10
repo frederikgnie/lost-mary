@@ -323,8 +323,10 @@ USER_POSSESSES = re.compile(
     re.IGNORECASE,
 )
 DECIDED = re.compile(
-    r"\b(?:decid\w*|decision|choice|choos\w*|approv\w*|sign-?off|go[- ]?ahead|permission|review\w*|merg\w*|ship\w*"
-    r"|prefer\w*|whether\s+to|which\s+of|final\s+(?:say|word)|say\s+on)\b",
+    # plurals and "options" since "these/those" became possession pronouns (review of PR #51)
+    r"\b(?:decid\w*|decision|choices?|options?|trade-?offs?|(?:your|the)\s+call|choos\w*|approv\w*|sign-?off"
+    r"|go[- ]?ahead|permission|review\w*|merg\w*|ship\w*|prefer\w*|whether\s+to|which\s+of"
+    r"|final\s+(?:say|word)|say\s+on)\b",
     re.IGNORECASE,
 )
 # A clause for the DECIDED check: what a model writes to say it will not guess ("I won't choose a time myself:
