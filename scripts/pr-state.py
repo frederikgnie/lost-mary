@@ -20,18 +20,21 @@ while the PR still carries the reviewed patch.
 A verdict covers a patch, not a SHA (Lauren Tan's pstack, "Shipping"). The
 patch is GitHub's diff of the head against its merge base with the PR's base
 (`gh api repos/<r>/compare/<base>...<head>`, the same source at stamp and merge
-time), its `git patch-id --verbatim` recorded whole and per file. A rebase that
+time). A stamp records its `git patch-id --verbatim` and, per file, the sha1 of
+that file's part of the diff, byte for byte, without the two things a rebase
+moves: the `index` line's blob ids and the hunk headers. A rebase that
 leaves that diff unchanged keeps the stamp - the patch was reviewed, not the
 base it now sits on: what landed on the base meanwhile is that base's own
-reviewed work, and CI runs on the merged result; any change voids it, and the guard's
-refusal names the files that moved, so only those are reviewed again. Verbatim:
-whitespace counts, since indentation is code in Python and YAML; a binary or
-mode-only file is compared by its whole header, blob ids included. A file that
-changed only in prose voids the stamp too - in this library the markdown is the
-agents' behaviour (roles, skills, global-CLAUDE.md), so "docs-only" is no
-lesser change; the refusal lists the moved file and its re-review is cheap. A
-diff gh cannot give (too large, gh failing, out of time) means no patch: the
-stamp then covers its exact head only, as before patches were recorded.
+reviewed work, and CI runs on the merged result. Any change voids it, and the
+guard's refusal names the files that moved, so only those are reviewed again.
+Whitespace and line endings count (indentation is code in Python and YAML; a
+CRLF script fails under bash). A file that changed only in prose voids the stamp
+too - in this library the markdown is the agents' behaviour (roles, skills,
+global-CLAUDE.md), so "docs-only" is no lesser change; the refusal lists the
+moved file and its re-review is cheap. No patch - gh failing or out of time, a
+diff whose file count differs from gh's `changedFiles` (cut short), a binary
+file with no blob ids to tell contents apart - means the stamp covers its exact
+head only, as before patches were recorded.
 
 Gate loosening - the light version. A PR the reviewer found to loosen a gate (a
 hook that allows more, a permission or allowlist entry, a row gone from
@@ -112,7 +115,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 GATE_LABEL = "loosens-gate"
 GATE_REPOS_ENV = "LOST_MARY_GATE_REPOS"  # comma list of repositories (owner/name or name) gate_hits() reads
 GATE_REPOS = ("lost-mary",)
-EVIDENCE = re.compile(r"replay|test", re.I)  # what a loosening's evidence must name
+EVIDENCE = re.compile(r"\b(?:replay|test)", re.I)  # what a loosening's evidence must name
 EVIDENCE_HEADING = re.compile(r"^#{1,6}\s*Loosens a gate\b[^\n]*$", re.I | re.M)
 
 
@@ -127,12 +130,13 @@ class Pr:
     url: str
     labels: tuple[str, ...] = ()
     body: str = ""
+    files: int | None = None  # gh's changedFiles: how many files the PR's diff has
 
 
 @dataclass(frozen=True)
 class Patch:
     id: str  # `git patch-id --verbatim` of the whole diff
-    files: dict[str, str]  # path -> that file's own id
+    files: dict[str, str]  # path -> that file's own id (file_id())
     hits: tuple[str, ...]  # gate_hits(): the gate surfaces it touches, in a repository GATE_REPOS names
 
 
@@ -151,17 +155,18 @@ def time_left(cap: float) -> float:
 
 def gh_json(args: list[str], cwd: str | None = None) -> Any:
     """gh's JSON output, or None when gh is off, missing, failing or slow."""
-    out = gh_text(args, cwd)
+    out = gh_bytes(args, cwd)
     if out is None:
         return None
     try:
-        return json.loads(out)
+        return json.loads(out.decode("utf-8", "replace"))
     except json.JSONDecodeError:
         return None
 
 
-def gh_text(args: list[str], cwd: str | None = None) -> str | None:
-    """gh's output as text, or None when gh is off, missing, failing or slow."""
+def gh_bytes(args: list[str], cwd: str | None = None) -> bytes | None:
+    """gh's output as bytes, untouched - a diff's line endings are part of the patch - or None when gh is off,
+    missing, failing or slow."""
     left = time_left(GH_TIMEOUT)
     if os.environ.get(NO_GH_ENV) == "1":
         return None
@@ -173,9 +178,6 @@ def gh_text(args: list[str], cwd: str | None = None) -> str | None:
             [*(shlex.split(os.environ.get(GH_CMD_ENV, "")) or ["gh"]), *args],
             cwd=cwd or None,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=left,
         )
     except subprocess.TimeoutExpired:
@@ -189,7 +191,7 @@ def gh_text(args: list[str], cwd: str | None = None) -> str | None:
 
 
 GH: Callable[[list[str], str | None], Any] = gh_json  # tests replace this
-GH_TEXT: Callable[[list[str], str | None], str | None] = gh_text  # and this
+GH_DIFF: Callable[[list[str], str | None], bytes | None] = gh_bytes  # and this
 
 
 def drain_notes() -> list[str]:
@@ -201,7 +203,8 @@ def drain_notes() -> list[str]:
 
 def view(number: str, repo: str | None = None, cwd: str | None = None) -> Pr | None:
     """PR `number` (of `repo`, else of the repository gh finds from `cwd`), or None when gh cannot say."""
-    args = ["pr", "view", number, "--json", "number,url,headRefOid,headRefName,baseRefName,state,labels,body"]
+    fields = "number,url,headRefOid,headRefName,baseRefName,state,labels,body,changedFiles"
+    args = ["pr", "view", number, "--json", fields]
     data = GH([*args, "-R", repo] if repo else args, cwd)
     if not isinstance(data, dict):
         return None
@@ -211,6 +214,7 @@ def view(number: str, repo: str | None = None, cwd: str | None = None) -> Pr | N
     if not found or not SHA.fullmatch(head):
         return None
     labels = data.get("labels")
+    changed = data.get("changedFiles")
     return Pr(
         found.group(1).lower(),
         found.group(2),
@@ -221,102 +225,105 @@ def view(number: str, repo: str | None = None, cwd: str | None = None) -> Pr | N
         url,
         tuple(str(x.get("name") or "") for x in labels if isinstance(x, dict)) if isinstance(labels, list) else (),
         str(data.get("body") or ""),
+        changed if isinstance(changed, int) and not isinstance(changed, bool) else None,
     )
 
 
-# The patch: GitHub's diff of the head against its merge base, the same source at stamp and at merge time.
+# The patch: GitHub's diff of the head against its merge base, the same source at stamp and at merge time, as
+# bytes from end to end - CRLF against LF, or one invalid byte against another, is a change.
 FILE_HEADER = re.compile(r'^diff --git "?a/(.*?)"? "?b/(.*?)"?$')
-PATCHES: dict[tuple[str, str, str], Patch | None] = {}  # (repo, base, head) -> its patch, once per run
+# A hunk header's line numbers move with a rebase, and the function name after it is diff-driver output (GitHub's
+# and git's differ): neither is the change.
+HUNK_HEADER = re.compile(rb"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@[^\r\n]*", re.M)
+PATCHES: dict[tuple[str, str, str, bool], Patch | None] = {}  # (repo, base, head, hits) -> its patch, per run
 
 
-def split_files(diff: str) -> list[tuple[str, str]]:
-    """(path, that file's part of the diff) for each file, in order. The path is the new one (`b/`)."""
-    files: list[tuple[str, str]] = []
+def lines_of(data: bytes) -> list[bytes]:
+    """`data` split after each LF only, every byte kept: a lone CR stays inside its line."""
+    parts = data.split(b"\n")
+    return [p + b"\n" for p in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+
+
+def split_files(diff: bytes) -> list[tuple[str, bytes]]:
+    """(path, that file's part of the diff) for each file, in order. The path is the new one (`b/`); a path that
+    comes twice (a type change is a delete and an add) gets ` (2)`, so neither part is lost."""
+    files: list[tuple[str, bytes]] = []
     path: str | None = None
-    chunk: list[str] = []
-    for line in diff.splitlines(keepends=True):
-        if line.startswith("diff --git "):
-            if path is not None:
-                files.append((path, "".join(chunk)))
-            found = FILE_HEADER.match(line.rstrip("\r\n"))
-            path = found.group(2) if found else line[len("diff --git ") :].strip()
+    chunk: list[bytes] = []
+    seen: Counter[str] = Counter()
+
+    def close() -> None:
+        if path is not None:
+            seen[path] += 1
+            files.append((path if seen[path] == 1 else f"{path} ({seen[path]})", b"".join(chunk)))
+
+    for line in lines_of(diff):
+        if line.startswith(b"diff --git "):
+            close()
+            text = line.decode("utf-8", "replace").rstrip("\r\n")
+            found = FILE_HEADER.match(text)
+            path = found.group(2) if found else text[len("diff --git ") :].strip()
             chunk = [line]
         elif path is not None:
             chunk.append(line)
-    if path is not None:
-        files.append((path, "".join(chunk)))
+    close()
     return files
 
 
-def git_patch_ids(text: str) -> dict[str, str] | None:
-    """`git patch-id --verbatim` of `text`: {the commit id each patch was introduced with: its patch id}, or None
-    when git cannot answer. --verbatim keeps whitespace: an indentation change is a change."""
+def git_patch_id(data: bytes) -> str | None:
+    """`git patch-id --verbatim` of `data` (whitespace kept: an indentation change is a change), or None when git
+    cannot answer."""
     left = time_left(10.0)
     if left <= 0:
         NOTES.append("the time budget was spent before `git patch-id` - the patch was not read")
         return None
     try:
-        done = subprocess.run(
-            ["git", "patch-id", "--verbatim"],
-            input=text.replace("\r\n", "\n"),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=left,
-        )
+        done = subprocess.run(["git", "patch-id", "--verbatim"], input=data, capture_output=True, timeout=left)
     except (OSError, subprocess.SubprocessError):
         return None
-    if done.returncode != 0:
+    parts = done.stdout.decode("ascii", "replace").split()
+    return parts[0] if done.returncode == 0 and parts else None
+
+
+def file_id(chunk: bytes) -> str | None:
+    """One file's id: the sha1 of its part of the diff, byte for byte, without what a rebase moves - the `index`
+    line's blob ids and the hunk headers (line numbers, function name). A binary file whose part carries no
+    `index` line has nothing that tells one content from another: None, and so no patch at all."""
+    kept = [line for line in lines_of(chunk) if not line.startswith(b"index ")]
+    if len(kept) == len(lines_of(chunk)) and (b"\nBinary files " in chunk or b"\nGIT binary patch" in chunk):
         return None
-    ids: dict[str, str] = {}
-    for line in done.stdout.splitlines():
-        parts = line.split()
-        if len(parts) == 2:
-            ids[parts[1]] = parts[0]
-    return ids
+    return hashlib.sha1(HUNK_HEADER.sub(b"@@", b"".join(kept))).hexdigest()
 
 
-def header_of(chunk: str) -> str:
-    """A file's diff header without its `index` line (blob ids move with a rebase): mode, rename, ---/+++."""
-    head = chunk.split("\n@@", 1)[0].replace("\r\n", "\n").splitlines()
-    return "\n".join(line for line in head if not line.startswith("index "))
-
-
-def file_id(chunk: str, patch_id: str | None) -> str:
-    """One file's id: its `git patch-id` plus its header; with no hunk (binary, mode-only, a pure rename), the
-    whole chunk, blob ids included - patch-id alone would not see a binary file change."""
-    if patch_id and "\n@@" in chunk:
-        return f"{patch_id}:{hashlib.sha1(header_of(chunk).encode('utf-8')).hexdigest()[:12]}"
-    return "blob:" + hashlib.sha1(chunk.replace("\r\n", "\n").encode("utf-8")).hexdigest()
-
-
-def patch_from_diff(diff: str, repo: str = "") -> Patch | None:
-    """The patch of a unified diff: its patch id, one id per file, and the gate surfaces it touches. None for an
-    empty diff or when git cannot hash it."""
+def patch_from_diff(diff: bytes, repo: str = "", hits: bool = False) -> Patch | None:
+    """The patch of a unified diff: its `git patch-id --verbatim`, one id per file and - with `hits`, for a stamp
+    only - the gate surfaces it touches. None for an empty diff, a binary file without blob ids, or when git
+    cannot hash it."""
     files = split_files(diff)
     if not files:
         return None
-    whole = git_patch_ids(diff)
-    if not whole:
+    pid = git_patch_id(diff)
+    ids = {path: file_id(chunk) for path, chunk in files}
+    if pid is None or any(i is None for i in ids.values()):
         return None
-    tagged = "".join(f"commit {i + 1:040x}\n{chunk}" for i, (_, chunk) in enumerate(files))
-    each = git_patch_ids(tagged)
-    if each is None:
-        return None
-    ids = {path: file_id(chunk, each.get(f"{i + 1:040x}")) for i, (path, chunk) in enumerate(files)}
-    return Patch(next(iter(whole.values())), ids, gate_hits(files, repo))
+    text = [(path, chunk.decode("utf-8", "replace")) for path, chunk in files]
+    return Patch(pid, {p: str(i) for p, i in ids.items()}, gate_hits(text, repo) if hits else ())
 
 
-def patch_of(pr: Pr) -> Patch | None:
-    """PR `pr`'s patch at its head, or None when gh or git cannot give it (a note says why)."""
-    key = (pr.repo, pr.base, pr.head)
+def patch_of(pr: Pr, hits: bool = False) -> Patch | None:
+    """PR `pr`'s patch at its head, or None when gh or git cannot give it (a note says why). A diff with fewer or
+    more files than gh's `changedFiles` for the PR (cut short, say) is no patch."""
+    key = (pr.repo, pr.base, pr.head, hits)
     if key not in PATCHES:
         url = f"repos/{pr.repo}/compare/{quote(pr.base, safe='/')}...{pr.head}"
-        diff = GH_TEXT(["api", "-H", "Accept: application/vnd.github.diff", url], None)
-        PATCHES[key] = patch_from_diff(diff, pr.repo) if diff else None
-        if PATCHES[key] is None:
+        diff = GH_DIFF(["api", "-H", "Accept: application/vnd.github.diff", url], None)
+        patch = patch_from_diff(diff, pr.repo, hits) if diff else None
+        if patch is not None and pr.files is not None and len(patch.files) != pr.files:
+            NOTES.append(f"the diff of {pr.repo}#{pr.number} has {len(patch.files)} file(s), gh counts {pr.files}")
+            patch = None
+        if patch is None:
             NOTES.append(f"the diff of {pr.repo}#{pr.number} at {pr.head[:9]} could not be read - no patch to compare")
+        PATCHES[key] = patch
     return PATCHES[key]
 
 
@@ -371,7 +378,7 @@ def changed_patterns(chunk: str, gone: Counter[str]) -> list[str]:
         if raw.startswith("@@"):
             in_hunk, inside = True, ""
             continue
-        if not in_hunk or raw[:1] not in "+- ":
+        if not in_hunk or not raw or raw[0] not in "+- ":
             continue
         line = raw[1:]
         if found := CONSTANT.match(line):
@@ -564,21 +571,34 @@ def review_status(pr: Pr) -> tuple[bool, str]:
     return True, line
 
 
+def labelled(pr: Pr) -> bool:
+    """Whether PR `pr` carries the `loosens-gate` label, in any case."""
+    return any(label.lower() == GATE_LABEL for label in pr.labels)
+
+
 def evidence_section(body: str) -> str | None:
-    """The text under the PR body's `## Loosens a gate` heading (any level), up to the next heading, else None."""
-    found = EVIDENCE_HEADING.search(body.replace("\r\n", "\n"))
+    """The text under the PR body's `## Loosens a gate` heading (any level), up to the next heading outside a
+    fenced code block (a `# comment` in the evidence is no heading), else None."""
+    text = body.replace("\r\n", "\n")
+    found = EVIDENCE_HEADING.search(text)
     if not found:
         return None
-    rest = body.replace("\r\n", "\n")[found.end() :]
-    following = re.search(r"^#{1,6}\s", rest, re.M)
-    return (rest[: following.start()] if following else rest).strip()
+    kept: list[str] = []
+    fenced = False
+    for line in text[found.end() :].split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and re.match(r"#{1,6}\s", line):
+            break
+        kept.append(line)
+    return "\n".join(kept).strip()
 
 
 def gate_hold(pr: Pr) -> str | None:
     """Why a merge of PR `pr` must wait on its gate evidence, else None. A PR labelled `loosens-gate` merges only
     when its body carries a `## Loosens a gate` section naming the replay or test run that shows what the
     loosening now allows. Read from the same `gh pr view` answer as the head: no call of its own."""
-    if GATE_LABEL not in pr.labels:
+    if not labelled(pr):
         return None
     section = evidence_section(pr.body)
     if section and len(section) >= 20 and EVIDENCE.search(section):
@@ -627,7 +647,7 @@ def stamp(number: str, repo: str | None, tests: str, cwd: Path) -> tuple[int, st
         )
     if git(cwd, "status", "--porcelain", "--untracked-files=no") != "":
         return 2, "pr-state: tracked files are changed here - the stamp would not name what was reviewed"
-    patch = patch_of(pr)
+    patch = patch_of(pr, hits=True)
     notes = drain_notes()
     row: dict[str, Any] = {
         "v": "2",
@@ -654,7 +674,7 @@ def stamp(number: str, repo: str | None, tests: str, cwd: Path) -> tuple[int, st
         text += "; no patch-id (" + ("; ".join(notes) or "the diff could not be read") + "): it covers this head only"
     else:
         text += f", patch {patch.id[:9]} over {len(patch.files)} file(s): a rebase that keeps the patch keeps it"
-    if patch is not None and patch.hits and GATE_LABEL not in pr.labels:
+    if patch is not None and patch.hits and not labelled(pr):
         text += (
             f"\nnote: this diff touches gate surfaces - {'; '.join(patch.hits)}. If the review found that it lets a "
             f"gate allow more, label the PR `{GATE_LABEL}` and put the replay or test that shows what it now allows "

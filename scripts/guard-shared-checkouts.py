@@ -1998,9 +1998,9 @@ def check_merge(
                 notice(note)
             if why:
                 return MERGE_STALE_BASE.format(number=pr.number, why=why)
-            ok, status = module.review_status(pr)
-            if gate := module.gate_hold(pr):
+            if gate := module.gate_hold(pr):  # before review_status(), which may ask gh for the diff
                 return MERGE_GATE.format(number=pr.number, why=gate)
+            ok, status = module.review_status(pr)
             if ok and {"--auto", "--admin"} & {a.split("=", 1)[0] for a in gh_args(only) or []}:
                 ok, status = False, f"{status} - not for `--auto` / `--admin`, which could merge later commits"
             if ok:

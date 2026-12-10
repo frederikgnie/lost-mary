@@ -4,7 +4,7 @@ scripts/pr-state.py, and the merge and stamp checks of scripts/guard-shared-chec
 
 Everything runs in a throwaway temp dir: HOME/USERPROFILE, the stamp file ($LOST_MARY_STATE_DIR) and the
 shared-checkouts config point into it, so the real ~/.claude is never read or written. gh is faked in-process
-(pr-state's GH and GH_TEXT): a PR's diff is `git diff <base>...<head>` of a real repository built here, so
+(pr-state's GH and GH_DIFF): a PR's diff is `git diff <base>...<head>` of a real repository built here, so
 `git patch-id` runs for real, across a real rebase.
 
 Usage: python tests/test-merge-gate.py
@@ -140,6 +140,7 @@ def fake_gh(args: list[str], cwd: str | None = None) -> Any:
             "state": "OPEN",
             "labels": [{"name": name} for name in PR["labels"]],
             "body": PR["body"],
+            "changedFiles": PR.get("changed", changed_files()),
         }
     if args[:2] == ["pr", "list"]:
         return []
@@ -149,7 +150,12 @@ def fake_gh(args: list[str], cwd: str | None = None) -> Any:
 DIFF_CALLS: list[str] = []
 
 
-def fake_gh_text(args: list[str], cwd: str | None = None) -> str | None:
+def changed_files() -> int:
+    """How many files the PR's diff has, as gh's `changedFiles` says."""
+    return len(git("diff", "--name-only", f"{PR['base']}...{PR['head']}").splitlines())
+
+
+def fake_gh_diff(args: list[str], cwd: str | None = None) -> bytes | None:
     found = re.search(r"/compare/(.+)\.\.\.([0-9a-f]{40})$", args[-1])
     if args[:1] != ["api"] or not found:
         return None
@@ -157,14 +163,12 @@ def fake_gh_text(args: list[str], cwd: str | None = None) -> str | None:
     done = subprocess.run(
         ["git", "-C", str(REPO), "diff", f"{found.group(1)}...{found.group(2)}"],
         capture_output=True,
-        text=True,
-        encoding="utf-8",
     )
     return done.stdout if done.returncode == 0 else None
 
 
 ps.GH = fake_gh
-ps.GH_TEXT = fake_gh_text
+ps.GH_DIFF = fake_gh_diff
 
 
 def pr_now() -> Any:
@@ -229,9 +233,9 @@ at("o/r", "41", H1)
 code, text = stamp()
 check("patch: stamp at H1 records its patch-id", code == 0 and "patch " in text and "1 file(s)" in text, text)
 row = json.loads((STATE / "reviews.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-wanted = subprocess.run(
-    ["git", "patch-id", "--verbatim"], input=git("diff", f"main...{H1}") + "\n", capture_output=True, text=True
-).stdout.split()[0]
+raw_diff = subprocess.run(["git", "-C", str(REPO), "diff", f"main...{H1}"], capture_output=True).stdout
+wanted = subprocess.run(["git", "patch-id", "--verbatim"], input=raw_diff, capture_output=True).stdout.split()[0]
+wanted = wanted.decode("ascii")
 check(
     "patch: the recorded id is `git patch-id --verbatim` of the merge-base diff", row.get("patch") == wanted, str(row)
 )
@@ -307,12 +311,30 @@ check(
     line,
 )
 
-saved = ps.GH_TEXT
-ps.GH_TEXT = lambda args, cwd=None: None
+saved = ps.GH_DIFF
+ps.GH_DIFF = lambda args, cwd=None: None
 at("o/r", "41", H2)
 ok, line = ps.review_status(pr_now())
 check("patch: a diff gh cannot give -> void, never carried over", not ok and "cannot be read" in line, line)
-ps.GH_TEXT = saved
+ps.GH_DIFF = saved
+PR["changed"] = 2
+ok, line = ps.review_status(pr_now())
+check("patch: a diff with another file count than gh's changedFiles (cut short) -> void", not ok, line)
+del PR["changed"]
+
+git("switch", "-q", "--detach", H2)
+C1 = commit("add a script", {"run.sh": "#!/bin/bash\nset -u\necho ok\n"})
+at("o/crlf", "41", C1)
+code, text = stamp()
+git("reset", "-q", "--soft", "HEAD~1")
+C2 = commit("add a script, CRLF", {"run.sh": "#!/bin/bash\r\nset -u\r\necho ok\r\n"})
+at("o/crlf", "41", C2)
+ok, line = ps.review_status(pr_now())
+check(
+    "patch: an added file that differs only in CRLF voids the stamp",
+    code == 0 and not ok and "run.sh" in line and "a.py" not in line,
+    f"{text} | {line}",
+)
 ps.drain_notes()
 
 
@@ -335,7 +357,7 @@ at("o/r", "41", G1)
 code, text = stamp()
 check("gate: no note outside the repositories GATE_REPOS names", code == 0 and "note:" not in text, text)
 
-at(LM, "41", G1, labels=("loosens-gate",))
+at(LM, "41", G1, labels=("Loosens-Gate",))
 held, _ = merge("41", LM, T_OWN)
 check(
     "gate: labelled loosens-gate, no evidence section in the body -> merge held",
@@ -355,14 +377,30 @@ PR["body"] = (
 )
 held, _ = merge("41", LM, T_OWN)
 check("gate: labelled loosens-gate, with the evidence section -> merge allowed", held is None, str(held))
+PR["body"] = "## Loosens a gate\nThis is untested, rebased on the latest main, attested by nobody.\n"
+held, _ = merge("41", LM, T_OWN)
+check("gate: ... `untested` and `latest` are no evidence", held is not None, str(held))
+PR["body"] = (
+    "## Loosens a gate\n```\n# run from the repo root\npython scripts/replay-commands.py\n```\n"
+    "3 of 29,998 recorded calls change verdict.\n\n## Test plan\nci\n"
+)
+held, _ = merge("41", LM, T_OWN)
+check("gate: ... a `# comment` inside fenced evidence is no heading", held is None, str(held))
 held, allow = merge("41", LM, T_NONE)
 check("gate: ... and on the stamp alone, pinned", held is None and allow is not None, f"{held} {allow}")
 PR["body"] = ""
 
 
 # === 3. The heuristic on real diffs =============================================================================
+check(
+    "heuristic: an empty line inside a hunk does not crash it",
+    ps.gate_hits([("scripts/x.py", "@@ -1,3 +1,3 @@\n\n-X_RE = 1\n+X_RE = 2\n")], "o/lost-mary") is not None,
+)
+
+
 def hits(diff: str, repo: str = "frederikgnie/lost-mary") -> tuple[str, ...]:
-    return ps.gate_hits(ps.split_files(diff), repo)
+    files = ps.split_files(diff.encode("utf-8"))
+    return ps.gate_hits([(path, chunk.decode("utf-8")) for path, chunk in files], repo)
 
 
 pr49 = (FIXTURES / "pr49-check-evidence.diff").read_text(encoding="utf-8")
