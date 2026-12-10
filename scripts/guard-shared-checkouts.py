@@ -2038,11 +2038,15 @@ def unnamed_gate(module: Any, tokens: list[str], native: str) -> str | None:
     asked about now, and an answer gh cannot give is a notice, not a hold: the session's own review is what such a
     merge rests on."""
     repo, ref = merge_ref(tokens)
-    if re.search(r"[$`{%\x00]", repo + ref):  # a NUL could not go into the environment: no raise into fail-open
+    if re.search(r"[$`{%]", repo + ref):
         return None
     if repo and not ref:
         saved = os.environ.get("GH_REPO")
-        os.environ["GH_REPO"] = repo
+        try:
+            os.environ["GH_REPO"] = repo
+        except ValueError:  # a NUL, a lone surrogate, too long: the environment refuses it - no raise into fail-open
+            notice("the merge's GH_REPO cannot be passed to gh - its `loosens-gate` label was not checked")
+            return None
         try:
             pr = module.view("", None, native)
         finally:

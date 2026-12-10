@@ -513,6 +513,28 @@ for shape, asked, gits in (
         f"{held} {calls} {GIT_CALLS}",
     )
 check("gate: ... GH_REPO is set for that call only", "GH_REPO" not in os.environ)
+os.environ["GH_REPO"] = "o/other"
+held, calls, _ = unnamed(f"GH_REPO={LM} gh pr merge --squash")
+check(
+    "gate: ... and a GH_REPO the hook already had is put back",
+    held is not None and calls == [["pr", "view", f"GH_REPO={LM}"]] and os.environ.get("GH_REPO") == "o/other",
+    f"{calls} {os.environ.get('GH_REPO')}",
+)
+del os.environ["GH_REPO"]
+held, calls, _ = unnamed(f"gh pr merge -R {LM} --squash")
+check(
+    "gate: ... `-R <r>` with no PR (gh refuses the merge) goes through GH_REPO too",
+    calls == [["pr", "view", f"GH_REPO={LM}"]],
+    str(calls),
+)
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    held = guard.unnamed_gate(ps, ["gh", "pr", "merge", "-R", "o/r\x00x", "--squash"], str(REPO))
+check(
+    "gate: ... a GH_REPO the environment refuses (a NUL) -> a notice, no raise, no hold",
+    held is None and "cannot be passed to gh" in err.getvalue() and "GH_REPO" not in os.environ,
+    err.getvalue(),
+)
 held, calls, _ = unnamed('gh pr merge "$PR" --squash')
 check(
     "gate: ... a PR named by a variable -> neither gh nor git asked, its own review decides",
