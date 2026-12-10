@@ -19,7 +19,7 @@ DRIFT_COUNT=0
 INCOMPLETE_COUNT=0
 
 # What v2 manages under ~/.claude/agent-library.
-LIB_FILES=(scripts/pycheck.py scripts/check-evidence.py scripts/no-ask.py scripts/no-punt.py scripts/friction.py scripts/ledger.py scripts/trail.py scripts/check-spawn.py scripts/permit.py scripts/witness.py scripts/guard-shared-checkouts.py scripts/prune-worktrees.py scripts/pr-state.py scripts/test-scope.py global-CLAUDE.md capabilities.md)
+LIB_FILES=(scripts/pycheck.py scripts/check-evidence.py scripts/no-ask.py scripts/no-punt.py scripts/friction.py scripts/ledger.py scripts/trail.py scripts/check-spawn.py scripts/permit.py scripts/witness.py scripts/guard-shared-checkouts.py scripts/prune-worktrees.py scripts/inflight.py scripts/pr-state.py scripts/test-scope.py global-CLAUDE.md capabilities.md)
 # What v1 installed and v2 no longer ships. Retired by renaming, never deleted.
 # Agent files are retired ONLY when their content is provably v1 (every v1 role
 # referenced the handoff schema); a user's own reviewer.md is left alone.
@@ -268,7 +268,7 @@ def commands(event):
             # exec form ("args"): the script path sits in args, not in command
             args = h.get("args") if isinstance(h.get("args"), list) else []
             yield " ".join([str(h.get("command", "")), *map(str, args)]), str(entry.get("matcher", ""))
-for event, script in (("PostToolUse", "pycheck.py"), ("SubagentStop", "check-evidence.py"), ("PreToolUse", "no-ask.py"), ("Stop", "no-punt.py"), ("SubagentStop", "ledger.py"), ("SessionStart", "ledger.py"), ("Stop", "ledger.py"), ("PreToolUse", "check-spawn.py"), ("PostToolUse", "ledger.py"), ("PermissionRequest", "permit.py"), ("SubagentStart", "ledger.py"), ("Stop", "check-evidence.py"), ("PostToolUse", "witness.py"), ("PostToolUseFailure", "witness.py"), ("PreToolUse", "guard-shared-checkouts.py"), ("SessionStart", "prune-worktrees.py")):
+for event, script in (("PostToolUse", "pycheck.py"), ("SubagentStop", "check-evidence.py"), ("PreToolUse", "no-ask.py"), ("Stop", "no-punt.py"), ("SubagentStop", "ledger.py"), ("SessionStart", "ledger.py"), ("Stop", "ledger.py"), ("PreToolUse", "check-spawn.py"), ("PostToolUse", "ledger.py"), ("PermissionRequest", "permit.py"), ("SubagentStart", "ledger.py"), ("Stop", "check-evidence.py"), ("PostToolUse", "witness.py"), ("PostToolUseFailure", "witness.py"), ("PreToolUse", "guard-shared-checkouts.py"), ("SessionStart", "prune-worktrees.py"), ("Stop", "inflight.py"), ("SessionStart", "inflight.py")):
     found = [(c, m) for c, m in commands(event) if script in c]
     if not found:
         print(f"DRIFT {event} does not run {script} - merge the hooks block from settings.example.json")
@@ -280,6 +280,8 @@ for event, script in (("PostToolUse", "pycheck.py"), ("SubagentStop", "check-evi
             print(f"DRIFT {event} still references a v1 hook script")
         elif script == "prune-worktrees.py" and "--hook" not in cmd:
             print(f"DRIFT {event} runs {script} without --hook - the starting session's own worktree is not protected")
+        elif script == "inflight.py" and not cmd.rstrip().endswith(" " + ("stop" if event == "Stop" else "start")):
+            print(f"DRIFT {event} runs {script} without its mode ({'stop' if event == 'Stop' else 'start'})")
         else:
             print(f"OK {event} runs {script} (matcher {matcher!r})")
 for event in hooks:
@@ -336,6 +338,7 @@ PYEOF
   if grep -q 'witness.py' "$SETTINGS"; then echo "OK witness.py referenced"; else echo "DRIFT witness.py not referenced"; fi
   if grep -q 'guard-shared-checkouts.py' "$SETTINGS"; then echo "OK guard-shared-checkouts.py referenced"; else echo "DRIFT guard-shared-checkouts.py not referenced"; fi
   if grep -q 'prune-worktrees.py' "$SETTINGS"; then echo "OK prune-worktrees.py referenced"; else echo "DRIFT prune-worktrees.py not referenced"; fi
+  if grep -q 'inflight.py' "$SETTINGS"; then echo "OK inflight.py referenced"; else echo "DRIFT inflight.py not referenced"; fi
   if grep -q 'ABSOLUTE/PATH/TO' "$SETTINGS"; then echo "DRIFT a placeholder path (ABSOLUTE/PATH/TO)"; fi
 }
 
@@ -420,9 +423,9 @@ fi
 ensure_import
 
 if [[ "$DRY_RUN" -eq 0 ]]; then
-  chmod +x "$DEST_LIB/scripts/pycheck.py" "$DEST_LIB/scripts/check-evidence.py" "$DEST_LIB/scripts/no-ask.py" "$DEST_LIB/scripts/no-punt.py" "$DEST_LIB/scripts/friction.py" "$DEST_LIB/scripts/ledger.py" "$DEST_LIB/scripts/trail.py" "$DEST_LIB/scripts/check-spawn.py" "$DEST_LIB/scripts/permit.py" "$DEST_LIB/scripts/witness.py" "$DEST_LIB/scripts/guard-shared-checkouts.py" "$DEST_LIB/scripts/prune-worktrees.py" "$DEST_LIB/scripts/pr-state.py" "$DEST_LIB/scripts/test-scope.py" 2>/dev/null || true
+  chmod +x "$DEST_LIB/scripts/pycheck.py" "$DEST_LIB/scripts/check-evidence.py" "$DEST_LIB/scripts/no-ask.py" "$DEST_LIB/scripts/no-punt.py" "$DEST_LIB/scripts/friction.py" "$DEST_LIB/scripts/ledger.py" "$DEST_LIB/scripts/trail.py" "$DEST_LIB/scripts/check-spawn.py" "$DEST_LIB/scripts/permit.py" "$DEST_LIB/scripts/witness.py" "$DEST_LIB/scripts/guard-shared-checkouts.py" "$DEST_LIB/scripts/prune-worktrees.py" "$DEST_LIB/scripts/inflight.py" "$DEST_LIB/scripts/pr-state.py" "$DEST_LIB/scripts/test-scope.py" 2>/dev/null || true
 else
-  log "[dry-run] chmod +x $DEST_LIB/scripts/pycheck.py $DEST_LIB/scripts/check-evidence.py $DEST_LIB/scripts/no-ask.py $DEST_LIB/scripts/no-punt.py $DEST_LIB/scripts/friction.py $DEST_LIB/scripts/ledger.py $DEST_LIB/scripts/trail.py $DEST_LIB/scripts/check-spawn.py $DEST_LIB/scripts/permit.py $DEST_LIB/scripts/witness.py $DEST_LIB/scripts/guard-shared-checkouts.py $DEST_LIB/scripts/prune-worktrees.py $DEST_LIB/scripts/pr-state.py $DEST_LIB/scripts/test-scope.py"
+  log "[dry-run] chmod +x $DEST_LIB/scripts/pycheck.py $DEST_LIB/scripts/check-evidence.py $DEST_LIB/scripts/no-ask.py $DEST_LIB/scripts/no-punt.py $DEST_LIB/scripts/friction.py $DEST_LIB/scripts/ledger.py $DEST_LIB/scripts/trail.py $DEST_LIB/scripts/check-spawn.py $DEST_LIB/scripts/permit.py $DEST_LIB/scripts/witness.py $DEST_LIB/scripts/guard-shared-checkouts.py $DEST_LIB/scripts/prune-worktrees.py $DEST_LIB/scripts/inflight.py $DEST_LIB/scripts/pr-state.py $DEST_LIB/scripts/test-scope.py"
 fi
 
 echo

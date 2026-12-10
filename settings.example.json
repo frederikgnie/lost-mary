@@ -35,6 +35,11 @@
           },
           {
             "type": "command",
+            "command": "python3 \"$HOME/.claude/agent-library/scripts/inflight.py\" start",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "cat \"$HOME/.claude/agent-library/model-policy.md\" 2>/dev/null || true",
             "timeout": 5
           }
@@ -91,6 +96,15 @@
           {
             "type": "command",
             "command": "python3 \"$HOME/.claude/agent-library/scripts/no-punt.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.claude/agent-library/scripts/inflight.py\" stop",
             "timeout": 10
           }
         ]

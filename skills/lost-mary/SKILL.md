@@ -159,7 +159,20 @@ what changed, what you ran (exact commands, results), residual risk. Residual
 risk is what you could not verify - never a defect you saw and skipped: every
 finding is fixed, in flight under a named agent or branch, or has a failing
 test committed for it. No agent transcripts. The last line is `DONE:`,
-`IN FLIGHT:` or `BLOCKED:`. If the branch is meant to become a pull request, `/pr` opens it
+`IN FLIGHT:` or `BLOCKED:`.
+
+**Leaving work in flight, or pausing** (the user says pause, or the turn
+closes on `IN FLIGHT:`): commit the uncommitted edits as a `wip:` commit on
+the task's branch - never the default branch - and put a `Resume:` block
+before the closing line, one line each: `PR:` (number and branch),
+`Running:` (each task or agent id -> where its output goes: a file, a
+branch, `evals/results/<run>`), `Left:` and `Next:`. Name those ids and
+products on the `IN FLIGHT:` line too, with `stuck after <n>m|h` when a run
+is quiet for longer than 30 minutes. The Stop hook (`inflight.py`) keeps that
+as the session's resume note and a liveness record; a later session sees the
+note, and any item whose session ended or that shows no side effect past its
+stuck-after time, at its start. Taking one over: read the note, redo or
+re-spawn what died, then `inflight.py dismiss <session>`. If the branch is meant to become a pull request, `/pr` opens it
 with the account that owns the repository and carries those results into the
 body. Handing a PR to another session to merge: stamp it first and name the
 PR number. Once it merges, leave nothing on the branch: remove the worktree, or
