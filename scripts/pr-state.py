@@ -211,9 +211,9 @@ def drain_notes() -> list[str]:
 
 def view(number: str, repo: str | None = None, cwd: str | None = None) -> Pr | None:
     """PR `number` (of `repo`, else of the repository gh finds from `cwd`), or None when gh cannot say. `number`
-    may also be a branch, or "" for the PR of the branch checked out in `cwd`."""
+    may also be a branch name."""
     fields = "number,url,headRefOid,headRefName,baseRefName,state,labels,body,changedFiles"
-    args = ["pr", "view", *([number] if number else []), "--json", fields]
+    args = ["pr", "view", number, "--json", fields]
     data = GH([*args, "-R", repo] if repo else args, cwd)
     if not isinstance(data, dict):
         return None
@@ -595,7 +595,8 @@ def evidence_section(body: str) -> str | None:
     fenced code block (a `# comment` in the evidence is no heading), else None. A fence left open ends nothing:
     the section then stops at the first heading, fenced or not. A keyword gate by design - "no tests were run"
     passes it; the label and the reviewer are the control, the section is where their evidence must be written."""
-    lines = body.replace("\r\n", "\n").split("\n")
+    visible = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S)  # an HTML comment is not shown: no section
+    lines = visible.replace("\r\n", "\n").split("\n")
     start, fence = None, ""
     for i, line in enumerate(lines):  # the heading itself must stand outside a fence: a quoted template is no section
         mark = line.lstrip()[:3]

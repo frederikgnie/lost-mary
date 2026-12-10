@@ -129,7 +129,14 @@ commit(
 PR: dict[str, Any] = {"repo": "o/r", "number": "41", "head": "", "base": "main", "labels": [], "body": ""}
 
 
+GH_CALLS: list[list[str]] = []
+GH_DOWN: list[bool] = [False]
+
+
 def fake_gh(args: list[str], cwd: str | None = None) -> Any:
+    GH_CALLS.append(args)
+    if GH_DOWN[0]:
+        return None
     if args[:2] == ["pr", "view"]:
         return {
             "number": int(PR["number"]),
@@ -377,8 +384,14 @@ R2 = git("rev-parse", "HEAD")
 at("o/ren", "41", R2)
 ok, line = ps.review_status(pr_now())
 check("patch: a rename with an edit, rebased -> the stamp still covers it", code == 0 and ok, f"{text} | {line}")
+(REPO / "guide.md").chmod(0o755)  # where git reads the file mode (Linux), the working file must carry it too
 git("update-index", "--chmod=+x", "guide.md")
 git("commit", "-q", "-m", "make it executable")
+check(
+    "patch: (the mode change leaves the work tree clean)",
+    git("status", "--porcelain") == "",
+    git("status", "--porcelain"),
+)
 R3 = git("rev-parse", "HEAD")
 at("o/ren", "41", R3)
 ok, line = ps.review_status(pr_now())
@@ -456,17 +469,48 @@ held, _ = merge("41", LM, T_OWN)
 check(
     "gate: ... a template quoted in a fence is no section", held is not None and "its body has none" in held, str(held)
 )
+PR["body"] = "<!--\n## Loosens a gate\npython scripts/replay-commands.py output goes here\n-->\n"
+held, _ = merge("41", LM, T_OWN)
+check("gate: ... a template inside an HTML comment is no section", held is not None and "its body has none" in held)
 PR["body"] = ""
-for shape in ("gh pr merge --squash", "gh pr merge feat/x --squash", f"gh pr merge -R {LM} --squash"):
+
+
+def unnamed(shape: str, history: str = T_OWN) -> tuple[str | None, list[list[str]]]:
     ps.PATCHES.clear()
-    held, _ = guard.merge_verdict(shape, T_OWN, "", str(REPO), False, "auto")
+    GH_CALLS.clear()
+    held, _ = guard.merge_verdict(shape, history, "", str(REPO), False, "auto")
+    return held, [c[:4] for c in GH_CALLS if c[:2] == ["pr", "view"]]
+
+
+for shape, asked in (
+    ("gh pr merge --squash", ["pr", "view", "feat/gate", "--json"]),
+    ("gh pr merge feat/x --squash", ["pr", "view", "feat/x", "--json"]),
+    (f"GH_REPO={LM} gh pr merge --squash", ["pr", "view", "feat/gate", "--json"]),
+):
+    held, calls = unnamed(shape)
     check(
-        f"gate: `{shape}` (no PR number) on its own review -> still held",
-        held is not None and "loosens-gate" in held,
-        str(held),
+        f"gate: `{shape}` (no PR number) on its own review -> still held, gh asked by name",
+        held is not None and "loosens-gate" in held and calls == [asked],
+        f"{held} {calls}",
     )
+held, calls = unnamed('gh pr merge "$PR" --squash')
+check(
+    "gate: ... a PR named by a variable -> gh not asked, its own review decides", held is None and not calls, str(calls)
+)
+held, calls = unnamed(f"gh pr merge 41 -R {LM} --squash")
+check("gate: ... a literal PR takes the literal path only", held is not None and len(calls) == 1, str(calls))
+GH_DOWN[0] = True
+held, calls = unnamed("gh pr merge --squash")
+check("gate: ... gh cannot answer -> a notice, no hold: its own review decides", held is None and len(calls) == 1)
+held, calls = unnamed("gh pr merge --squash", T_NONE)
+check("gate: ... and without that review it is held as before", held is not None and "loosens-gate" not in held)
+GH_DOWN[0] = False
+os.environ["LOST_MARY_NO_GH"] = "1"
+held, calls = unnamed("gh pr merge --squash")
+check("gate: ... LOST_MARY_NO_GH=1 -> gh not asked", held is None and not GH_CALLS, str(GH_CALLS))
+del os.environ["LOST_MARY_NO_GH"]
 PR["labels"] = []
-held, _ = guard.merge_verdict("gh pr merge --squash", T_OWN, "", str(REPO), False, "auto")
+held, _ = unnamed("gh pr merge --squash")
 check("gate: ... and without the label, its own review lets it through as before", held is None, str(held))
 
 
