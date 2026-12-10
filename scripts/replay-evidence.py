@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """replay-evidence: every recorded check-evidence bounce through the message rules, before and after a change.
 
-Reads Claude Code transcripts (read-only) - and, with --extra, eval traces - and finds each `Stop hook feedback`
-record from check-evidence together with the assistant reply it bounced. It judges that reply with this
+Reads Claude Code transcripts (read-only) - and, with --extra, eval traces - and finds each Stop or SubagentStop
+`hook feedback` record from check-evidence together with the assistant reply it bounced. It judges that reply with this
 checkout's check-evidence and with check-evidence at a baseline git ref (default `main`), on the two rules that
 read the message alone:
 
@@ -66,6 +66,17 @@ def stands(module: ModuleType, kind: str, reply: str) -> bool:
     return claims(module, reply)
 
 
+# "Stop hook feedback:" or "SubagentStop hook feedback:", then "[<command>]: <stderr>". An exec-form hook
+# (settings.example.windows.json) is recorded as "[command hook N]", not its command line, so the record is
+# recognised by check-evidence's own stderr ("Evidence check failed (lead|<agent>).") as well as by name.
+FEEDBACK_RE = re.compile(r"(\w+) hook feedback:")
+
+
+def is_evidence_bounce(text: str) -> bool:
+    """Whether a user record's text is check-evidence's Stop or SubagentStop feedback."""
+    return bool(FEEDBACK_RE.match(text)) and ("check-evidence" in text or "Evidence check failed" in text)
+
+
 def bounces(path: Path) -> Iterator[tuple[str, str]]:
     """(kind, bounced reply) for each check-evidence bounce in one transcript."""
     try:
@@ -91,7 +102,7 @@ def bounces(path: Path) -> Iterator[tuple[str, str]]:
         for text in blocks:
             if message.get("role") == "assistant" and text:
                 reply = text
-            if not text.startswith("Stop hook feedback") or "check-evidence" not in text:
+            if not is_evidence_bounce(text):
                 continue
             if "ran no validation" in text:
                 yield "no-run", reply
@@ -137,9 +148,13 @@ def main() -> int:
             if stands(new, kind, reply):
                 continue
             counts[kind][1] += 1
-            hit = new.DISCLAIMER_RE.search(reply) if kind == "no-run" else None
+            hit = (new.DISCLAIMER_RE if kind == "no-run" else new.CLAIM_RE).search(reply)
             context = reply[max(0, hit.start() - 160) : hit.end() + 80] if hit else reply[-400:]
-            dropped.append((kind, source_kind, re.sub(r"\s+", " ", context)))
+            label = kind
+            if kind == "claim" and not new.DISCLAIMER_RE.search(reply):
+                # No disclaimer: if the turn edited code and ran nothing, the no-run rule still bounces it.
+                label = "claim, may still bounce as no-run"
+            dropped.append((label, source_kind, re.sub(r"\s+", " ", context)))
     total = sum(n for n, _ in counts.values())
     gone = sum(d for _, d in counts.values())
     print(f"check-evidence bounces replayed: {total}; dropped against {args.baseline}: {gone}")

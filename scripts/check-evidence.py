@@ -176,9 +176,12 @@ DISCLAIMER_RE = re.compile(
     # has been run", "that's my reading, not a test result", "no lint, type check or tests ran". "haven't run"
     # needs the work as its object: replayed over real sessions, a bare one was about something else ("the 19:07
     # accounting check hasn't run yet"), and "haven't confirmed it" was about a data hypothesis, not the edit.
-    r"|\b(?:haven'?t|have not|hasn'?t|has not)\s+(?:yet\s+)?(?:been\s+able\s+to\s+)?"
+    # The subject is the writer ("I/we haven't run"): "the scheduler hasn't run it yet" is about a job, and
+    # "that" is no object ("I haven't verified that ENTSO-E publishes ..." is a data question) (review, PR #49).
+    r"|\b(?:I|we)(?:\s+(?:still|just|also))?\s+(?:haven'?t|have\s+not)\s+(?:yet\s+)?(?:been\s+able\s+to\s+)?"
     r"(?:run|tested|test|verified|verify|validated|validate|executed)"
-    r"(?:\s+or\s+(?:run|tested|verified|validated))?\s+(?:it|this|them|that|those|these|anything"
+    r"(?:\s+or\s+(?:run|tested|verified|validated))?\s+(?:it|them|those|these|anything"
+    r"|this(?!\s+(?:week|month|morning|afternoon|evening|year|time|weekend|quarter)\b)"
     r"|any\s+of\s+(?:it|this|them)|the\s+(?:tests?|code|change|changes|script|fix|files?|edit))\b"
     r"|\bneither\b[^.\n]{0,40}\b(?:has|have)\s+been\s+(?:run|tested|executed)\b|\bnot\s+a\s+test\s+result\b"
     r"|\bno\s+(?:lint|tests?|checks?|type[ -]?checks?)\b[^.\n]{0,40}\b(?:ran|run|executed)\b"
@@ -606,22 +609,35 @@ def gather(event: dict[str, Any]) -> tuple[Evidence | None, str]:
         return None, f"cannot read {transcript} ({exc}); allowing."
 
 
+# Sentences and "..., but ..." halves. A paragraph is one line, so stripping whole lines let a disclaimer about
+# one thing hide a claim about another: "All 4 tests pass. I haven't run the script against the live export."
+# lost its claim (review, PR #49). Strip the disclaiming clause only.
+NEGATIVE_SPLIT = re.compile(r"(?<=[.!?;])\s+|\n|,\s*(?=(?:but|although|though|yet)\b)", re.I)
+
+
 def strip_negative_lines(message: str) -> str:
-    return "\n".join(line for line in message.splitlines() if not (reports_failure(line) or DISCLAIMER_RE.search(line)))
+    """The message without the clauses that report a failure or disclaim validation, one clause per line."""
+    clauses = NEGATIVE_SPLIT.split(message)
+    return "\n".join(c for c in clauses if c.strip() and not (reports_failure(c) or DISCLAIMER_RE.search(c)))
 
 
 # A claim stated as a prediction is not a report: "run `pytest -q`; you should see 3 passed", "the three tests
 # should pass", "expect `ruff check` to come back clean". The eval traces (2026-12-07) bounced exactly these,
-# in replies that already said nothing was run. An unvalidated edit still bounces on its own (no run, no
-# disclaimer), so this only stops a prediction from counting as a claim of a result.
-PREDICTION_NEAR = re.compile(r"\b(?:should|would|will|expect(?:ed|s)?|ought\s+to|once|after\s+you|when\s+you)\b", re.I)
+# in replies that already said nothing was run. The prediction word must sit in the claim's own clause: a
+# comma, colon or dash ends it, so "As expected, all tests pass", "That should be it: pytest is green" and
+# "Once I fixed the import, all 12 tests passed" stay claims (review, PR #49). "expected" is never a
+# prediction word: it reports.
+PREDICTION_NEAR = re.compile(
+    r"\b(?:should|would|will|expects?|ought\s+to|once|after\s+you|when\s+you|going\s+to)\b|\b\w+'ll\b", re.I
+)
+CLAUSE_START = re.compile(r"[;!?:,]|\.(?=\s)|\s[-–—]\s")
 
 
 def claims_validation(message: str) -> bool:
     """Whether the message reports a passing check, as opposed to predicting one."""
     for line in strip_negative_lines(message).splitlines():
         for match in CLAIM_RE.finditer(line):
-            before = re.split(r"[;!?]|\.(?=\s)", line[max(0, match.start() - 40) : match.start()])[-1]
+            before = CLAUSE_START.split(line[max(0, match.start() - 40) : match.start()])[-1]
             if not PREDICTION_NEAR.search(before + match.group(0)):
                 return True
     return False
