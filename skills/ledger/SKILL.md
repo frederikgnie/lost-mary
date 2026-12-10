@@ -22,5 +22,6 @@ subagent stop and per lead turn that changed something. `--latest` picks the
 most recently active project - normally the one this session runs in. Empty
 output means no agent has recorded anything for this project yet.
 
-The ledger is the *what*. The lead's reasons for this branch are in its
-decision log: `<python> ~/.claude/agent-library/scripts/decisions.py show`.
+The ledger is the *what*. A session's reasons are in its transcript; to read
+them without the whole transcript:
+`<python> ~/.claude/agent-library/scripts/trail.py --session <id>`.

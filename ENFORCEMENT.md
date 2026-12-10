@@ -85,15 +85,12 @@ only `global-CLAUDE.md`, the read-only roles and `hook only` (`SOURCES` in
   in the lead's own words, intent not echo. Enforcer: judgment. `scripts/no-punt.py`
   quotes the user's own words back in a bounce ("The task for this turn"), which
   reminds but does not check the restatement.
-- **Decision log** (`skills/lost-mary/SKILL.md`, Decision log): one row per real
-  decision, evidence as a pointer, audited before the closing line. Writing a
-  row, and which decisions deserve one, is judgment; nothing runs the audit for
-  the lead. Once run, `scripts/decisions.py audit` is mechanical: against this
-  session's transcript (its subagents' included) and the ledger it flags a row
-  with no pointer, a `cmd:` that never ran, ran only after the row, or only
-  failed under a passing result, a `path:line` past the end, an unknown commit
-  or agent; `--apply` supersedes each with an appended row, never an edit.
-  Proof: `tests/test-decisions.py::audit catches a row whose command never ran`;
-  `tests/test-decisions.py::audit --apply: append-only - every earlier byte unchanged`.
-  Not checked: that a resolving pointer shows what the row says (a `path:line`
-  only has to exist), and `pr:` / `url:` / `run:` pointers.
+- **Taking over another session's work** (`skills/lost-mary/SKILL.md`, Taking
+  over): read its decision trail before its transcript. Enforcer: judgment -
+  nothing makes a successor run it. There is no writing duty to enforce: the
+  trail is extracted by `scripts/trail.py` from the transcript, so every item's
+  pointer (its transcript line) resolves by construction. Proof of the
+  extraction: `tests/test-trail.py::a decision stated only in plain words is in the full trail`;
+  `tests/test-trail.py::a heredoc that only mentions git commit is no commit`.
+  A hand-written, audited decision log (Lauren Tan's show-me-your-work) was
+  built and dropped on 2026-12-10: see the numbers in `scripts/trail.py`.
