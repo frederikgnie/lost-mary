@@ -959,7 +959,7 @@ for text, want in [
     ("Once you pull this, the test suite passes.", False),
     ("If you want, I can add more. All tests pass.", True),
 ]:
-    expect_true(f"claims_validation({text!r}) == {want}", ce.claims_validation(text) is want, text)
+    expect_true(f"claims_validation({ascii(text)}) == {want}", ce.claims_validation(text) is want, ascii(text))
 for text in ["Run `pytest -q` in the directory. You should see all 3 tests pass.", "As expected, all tests pass."]:
     expect_true(f"CLAIM_RE matches {text!r} (the case exercises the prediction rule)", bool(ce.CLAIM_RE.search(text)))
 
@@ -1027,7 +1027,7 @@ for text, want in [
     ("Done means: `pytest -q` passes; `ruff check` reports no errors.", False),
     ("Assumption: done means `pytest -q` reports all tests passed.", False),
 ]:
-    expect_true(f"claims_validation({text!r}) == {want}", ce.claims_validation(text) is want, text)
+    expect_true(f"claims_validation({ascii(text)}) == {want}", ce.claims_validation(text) is want, ascii(text))
 for path, want in [
     ("C:\\Users\\me\\AppData\\Local\\Temp\\claude\\s\\35\\scratchpad\\land.sh", []),
     ("/tmp/claude/s/35/scratchpad/summarize.py", []),
