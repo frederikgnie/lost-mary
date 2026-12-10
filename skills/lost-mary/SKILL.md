@@ -142,8 +142,13 @@ the fixes pushed, record it from the PR branch's worktree:
 `python ~/.claude/agent-library/scripts/pr-state.py reviewed <n> --tests full`
 (the guard lets that run only once a review in this session has finished;
 one review covers one PR). Any session
-may then merge the PR while its head is the commit stamped; a later push
-voids it. `pr-state.py status <n>` shows head, stamp and base. The merge runs
+may then merge the PR while it carries the patch stamped: a rebase that keeps
+the patch keeps the stamp, any other change voids it and the guard names the
+files to re-review. A diff that touches a gate (hook patterns, thresholds,
+permissions, ENFORCEMENT.md rows) is stamped with the reviewer's answer,
+`--keeps-gates` or `--loosens-gate --evidence "<replay or test>"`; a loosening
+merges only after another session reviews it again and runs `pr-state.py
+countersign <n>`. `pr-state.py status <n>` shows head, stamp, gates and base. The merge runs
 in its own call: the guard holds back any other merge, because an auto-mode
 refusal latches the session.
 

@@ -136,23 +136,27 @@ A merge that names a literal PR asks gh for its head and base.
     reach the default branch. Never: origin/HEAD's branch, main / master /
     develop / dev / trunk / staging / qa / integration / release-* /
     hotfix-*, a `homes` branch, a branch that took commits after its merge.
-  * A stamp in reviews.jsonl for the PR's current head and base stands in
-    for a review in this session - whichever session reviewed it. Not for
+  * A stamp in reviews.jsonl for the PR's current patch and base stands in
+    for a review in this session - whichever session reviewed it. The patch
+    is the head's diff against its merge base (pr-state.py's patch_of()): a
+    rebase that keeps it keeps the stamp, and the merge is pinned to the
+    PR's head as it is now; a changed patch voids it, the hold naming the
+    files that moved. Not for
     `--auto` or `--admin` (`=true` too), which could merge later commits; a
-    push or a retarget after the stamp voids it - for other sessions: within
+    new patch or a retarget after the stamp voids it - for other sessions: within
     one session the review that covered the PR covers it again after a fix
     is pushed, until a merge or stamp of another PR spends it.
     In auto mode (the payload's permission_mode) a stamped merge alone in its
     call (a cd before it at most) and ending it is answered with
     `permissionDecision: "allow"` and `updatedInput` appending
-    `--match-head-commit <stamped sha>` - the rewritten call parsed again to
+    `--match-head-commit <the head the stamp covers>` - the rewritten call parsed again to
     be sure the flag reaches gh. The decision takes precedence over the
     auto-mode classifier (docs, hooks-guide) - the user's allow rule covers
     only a PR the session opened - and GitHub refuses the merge if the head
     moved after this check. Any other shape of a merge resting on a stamp
     alone is held in auto mode: it would reach the classifier unpinned and be
     refused, latching the session. Outside auto mode no allow is printed, and
-    such a merge must carry `--match-head-commit <stamped sha>` itself.
+    such a merge must carry `--match-head-commit <that head>` itself.
   * `pr-state.py reviewed <n>` is held unless it names one literal PR and a
     `review` spawned in this session has FINISHED (its record's
     `toolUseResult.status` is "completed", or its completion notice came)
@@ -163,11 +167,26 @@ A merge that names a literal PR asks gh for its head and base.
     `-R` or the clone's origin, wherever either ran; a result naming none
     spends it for all; a failed one (an error result without that line)
     wrote nothing and spends nothing. No transcript: held.
+  * Gates (pr-state.py's gate_hold()). A PR that loosens a gate - the
+    `loosens-gate` label, or any review stamp of it saying `--loosens-gate` -
+    merges only with a review stamp for its current patch that carries the
+    reviewer's evidence, and a countersign for that patch: the session's own
+    review does not stand in. In a repository GATE_REPOS names, a PR whose
+    diff touches a gate surface (a hook's pattern, threshold or block path, a
+    settings permission or hook entry, an ENFORCEMENT.md row) merges only
+    on a stamp for its current patch declaring `--keeps-gates` or
+    `--loosens-gate`. A diff gh cannot give leaves that check undone, with a
+    notice. `pr-state.py countersign <n>` is held like a stamp, and more:
+    its review must have finished since the session's last stamp or merge
+    of any PR, that PR's own review stamp included, and a session whose
+    transcript holds a written review stamp of that PR may not countersign.
   * A hand-made write to the stamp file (Edit/Write of that path, or a
     redirect / tee / Add-Content / copy onto it) is held - a speed bump.
 No gh answer, LOST_MARY_NO_GH=1 or LOST_MARY_GUARD_REVIEW_RECORD=off: no
-stamp is read and no base checked - the session's own review decides; a
-lookup skipped for lack of time says so on stderr. On POSIX a cwd under a
+stamp is read, no base checked and no gate judged - the session's own review
+decides - except for a PR a stamp in reviews.jsonl already marks as
+loosening a gate (with gh off: no stamp is read at all), which is held until
+gh answers; a lookup skipped for lack of time says so on stderr. On POSIX a cwd under a
 one-letter top-level directory (`/t/x`) reads as a drive, as in Git Bash:
 gh then runs where the hook runs and no merged base is judged.
 
@@ -288,9 +307,24 @@ def other_record(line: str) -> bool:
     return line.startswith('{"type":"') and not line.startswith(TURN_PREFIXES)
 
 
-RECORDED = re.compile(r"recorded: ([^\s#]+/[^\s#]+)#(?P<n>\d+) reviewed at")  # pr-state's success line
+RECORDED = re.compile(  # pr-state's success line, for a review stamp or a countersign
+    r"recorded: ([^\s#]+/[^\s#]+)#(?P<n>\d+) (?P<kind>reviewed|countersigned) at"
+)
+MERGE_GATE = "guard-shared-checkouts: held `gh pr merge {number}` - {why}."
+COUNTERSIGN_SELF = (
+    "guard-shared-checkouts: held `pr-state.py countersign {number}` - this session wrote that PR's review stamp, "
+    "and no owner countersigns its own verdict. Another session countersigns it: one that did not write the stamp "
+    "(a fork of this one carries its transcript, so it counts as this one), after a `review` of its own there read "
+    "the PR's whole diff and the stamp's evidence."
+)
+COUNTERSIGN_UNREVIEWED = (
+    "guard-shared-checkouts: held `pr-state.py countersign {number}` - no `review` agent has finished in this "
+    "session since its last stamp or merge of any PR, that PR's own review stamp included: a countersign rests on a "
+    "fresh review. Spawn `review` with the PR's whole diff (`git diff <base>...HEAD`) and the stamp's evidence "
+    "(`pr-state.py status {number}`), wait for its report, then countersign."
+)
 STAMP_ALONE = (
-    "guard-shared-checkouts: held - run `pr-state.py reviewed {number}` alone in its call (a `cd` before it at "
+    "guard-shared-checkouts: held - run `pr-state.py {kind} {number}` alone in its call (a `cd` before it at "
     "most): its exit code is how the guard tells a written stamp from one that failed."
 )
 STAMP_ONE = (
@@ -1659,6 +1693,7 @@ def reviewed_for(
     command: str = "",
     finished: bool = False,
     repo: str | None = None,
+    fresh: bool = False,
 ) -> bool | None:
     """Whether a `review` was spawned in the session after the last merge of another PR that may have run.
 
@@ -1676,6 +1711,8 @@ def reviewed_for(
     lower case) - wherever either ran and however the PR is named. A stamp whose result names nothing spends it
     for every PR; one that failed (an error result without that line: pr-state wrote nothing) spends nothing. It
     runs alone in its call (check_stamp), so its exit code is pr-state's: one review, one PR.
+    With `fresh` (a countersign), every stamp that was written spends the review - the PR's own included: a
+    countersign needs a review of its own, after the review stamp it countersigns.
     With `finished`, a review counts only once it is done - its record's `toolUseResult.status` is "completed"
     (a background launch says "async_launched"), or a later `<task-notification>` names its tool-use id with
     `<status>completed</status>`.
@@ -1797,7 +1834,7 @@ def reviewed_for(
             and {
                 k
                 for k in merged
-                if not (k[0] == STAMPED and k[1] in numbers and repo and stamped_repo.get(uid) == repo)
+                if fresh or not (k[0] == STAMPED and k[1] in numbers and repo and stamped_repo.get(uid) == repo)
             }
             - keys
         ):
@@ -1980,6 +2017,15 @@ def check_merge(
             notice(note)
         if pr is None:
             notice(f"gh cannot read PR {target[0]} - no review stamp or merged-base check for this merge")
+            said = repo and any(
+                r["repo"] == repo and r["pr"] == target[0] and r.get("gates") == "loosens" for r in module.read_rows()
+            )
+            if said:  # known to loosen a gate: its countersign cannot be checked, so the own review does not do
+                return MERGE_GATE.format(
+                    number=target[0],
+                    why=f"{repo}#{target[0]} loosens a gate (a review stamp of it says so), and gh cannot read the "
+                    f"PR to check its patch and countersign - retry once gh answers",
+                )
         elif pr.state == "OPEN":
             repo = pr.repo
             why = module.stale_base(pr, target[2], homes_branches())
@@ -1988,6 +2034,11 @@ def check_merge(
             if why:
                 return MERGE_STALE_BASE.format(number=pr.number, why=why)
             ok, status = module.review_status(pr)
+            gate = module.gate_hold(pr, ok)
+            for note in module.drain_notes():
+                notice(note)
+            if gate:
+                return MERGE_GATE.format(number=pr.number, why=gate)
             if ok and {"--auto", "--admin"} & {a.split("=", 1)[0] for a in gh_args(only) or []}:
                 ok, status = False, f"{status} - not for `--auto` / `--admin`, which could merge later commits"
             if ok:
@@ -2035,7 +2086,8 @@ def check_pr_create(command: str, cwd: str, powershell: bool = False) -> str | N
     return None
 
 
-STAMP_VALUE_FLAGS = ("-R", "--repo", "--tests")
+STAMP_VALUE_FLAGS = ("-R", "--repo", "--tests", "--evidence")
+STAMP_KINDS = ("reviewed", "countersign")  # the pr-state subcommands that write a stamp line
 
 
 class Stamp(NamedTuple):
@@ -2044,19 +2096,20 @@ class Stamp(NamedTuple):
     number: str  # <n> as written
     here: PureWindowsPath | None  # its directory
     repo: str  # `-R owner/repo` as written, else ""
+    kind: str = "reviewed"  # or "countersign"
 
 
 def is_stamp(tokens: list[str]) -> bool:
     at = next((i for i, t in enumerate(tokens) if t.replace("\\", "/").endswith("pr-state.py")), None)
-    return at is not None and tokens[at + 1 : at + 2] == ["reviewed"]
+    return at is not None and at + 1 < len(tokens) and tokens[at + 1] in STAMP_KINDS
 
 
 def stamp_calls(command: str, cwd: str, powershell: bool = False) -> list[Stamp]:
-    """Each `pr-state.py reviewed <n>` in a call."""
+    """Each `pr-state.py reviewed <n>` or `pr-state.py countersign <n>` in a call."""
     found: list[Stamp] = []
     for tokens, here in located(command, cwd, powershell):
         at = next((i for i, t in enumerate(tokens) if t.replace("\\", "/").endswith("pr-state.py")), None)
-        if at is None or tokens[at + 1 : at + 2] != ["reviewed"]:
+        if at is None or at + 1 >= len(tokens) or tokens[at + 1] not in STAMP_KINDS:
             continue
         rest = tokens[at + 2 :]
         number, i = "", 0
@@ -2069,7 +2122,7 @@ def stamp_calls(command: str, cwd: str, powershell: bool = False) -> list[Stamp]
             i += 1
         repo = option_value(rest, "-R", "--repo")
         merge = ["gh", "pr", "merge", number.lstrip("#"), *(["-R", repo] if repo else [])]
-        found.append(Stamp(merge, str(here).lower() if here else "?", number, here, repo or ""))
+        found.append(Stamp(merge, str(here).lower() if here else "?", number, here, repo or "", tokens[at + 1]))
     return found
 
 
@@ -2078,7 +2131,10 @@ def check_stamp(
 ) -> str | None:
     """The block message for a `pr-state.py reviewed <n>` that has no review to record, else None. Fails closed: a
     stamp lets other sessions merge. One literal PR per call; the review must have FINISHED (its result, or its
-    background completion notice, is in the transcript) since this session's last merge or stamp of another PR."""
+    background completion notice, is in the transcript) since this session's last merge or stamp of another PR.
+    A `pr-state.py countersign <n>` is held the same way, and more strictly: its review must have finished since
+    the session's last merge or stamp of ANY PR, its own review stamp included (`fresh`), and the session must not
+    be the one that wrote the PR's review stamp (stamped_here)."""
     stamps = stamp_calls(command, cwd, powershell)
     if not stamps:
         return None
@@ -2086,14 +2142,65 @@ def check_stamp(
         return STAMP_ONE
     stamp = stamps[0]
     if any(not is_stamp(t) and t[0].lower() not in CD_COMMANDS for t in segments(command, powershell)):
-        return STAMP_ALONE.format(number=stamp.number)
+        return STAMP_ALONE.format(number=stamp.number, kind=stamp.kind)
     if not transcript:
         return STAMP_UNREVIEWED.format(number=stamp.number) + " (No transcript to read the review from.)"
     # GH_REPO before the stamp points gh at a repository the origin does not name: then which one is unknown.
     repo = stamp.repo.lower() or (None if "GH_REPO" in command else origin_repo(stamp.here))
-    if reviewed_for(Path(transcript), current, [(stamp.merge, stamp.where)], command, True, repo) is not True:
-        return STAMP_UNREVIEWED.format(number=stamp.number)
+    sign = stamp.kind == "countersign"
+    number = stamp.number.lstrip("#")
+    if sign and stamped_here(Path(transcript), current, repo, number) is not False:
+        return COUNTERSIGN_SELF.format(number=number)
+    if reviewed_for(Path(transcript), current, [(stamp.merge, stamp.where)], command, True, repo, sign) is not True:
+        return (COUNTERSIGN_UNREVIEWED if sign else STAMP_UNREVIEWED).format(number=stamp.number)
     return None
+
+
+def stamped_here(transcript: Path, current: str, repo: str | None, number: str) -> bool | None:
+    """Whether this session wrote a review stamp of PR <number>: a `pr-state.py reviewed` call whose result says
+    `recorded: <repo>#<number> reviewed at`. `repo` None (unknown) matches any repository - the strict side.
+    None if the transcript cannot be read."""
+    calls: set[str] = set()
+    try:
+        with transcript.open("r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if other_record(line) or not ("pr-state" in line or (calls and any(c in line for c in calls))):
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                message = record.get("message") if isinstance(record, dict) else None
+                content = message.get("content") if isinstance(message, dict) else None
+                if not isinstance(content, list) or record.get("type") not in TURNS:
+                    continue
+                for block in content:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "tool_use" and block.get("name") in SHELL_TOOLS:
+                        tool_input = block.get("input")
+                        text = str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
+                        uid = str(block.get("id"))
+                        if uid != current and any(
+                            s.kind == "reviewed"
+                            for s in stamp_calls(text, str(record.get("cwd") or ""), block.get("name") == "PowerShell")
+                        ):
+                            calls.add(uid)
+                    elif block.get("type") == "tool_result" and str(block.get("tool_use_id")) in calls:
+                        raw = block.get("content")
+                        if isinstance(raw, list):
+                            raw = " ".join(str(b.get("text", "")) for b in raw if isinstance(b, dict))
+                        for wrote in RECORDED.finditer(str(raw or "")):
+                            if (
+                                wrote.group("kind") == "reviewed"
+                                and wrote.group("n") == number
+                                and (repo is None or wrote.group(1).lower() == repo)
+                            ):
+                                return True
+    except OSError as exc:
+        notice(f"cannot read the transcript {transcript} ({exc}) - the countersign is held")
+        return None
+    return False
 
 
 def origin_repo(here: PureWindowsPath | None) -> str | None:
