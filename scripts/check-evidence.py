@@ -172,6 +172,16 @@ CLAIM_RE = re.compile(
 DISCLAIMER_RE = re.compile(
     r"\b(?:not|never|didn'?t|did not|could not|couldn'?t|unable to|without)\s+"
     r"(?:run(?:ning)?|execut(?:e|ing)|verif(?:y|ied|ying)|validat(?:e|ed|ing)|test(?:ed|ing)?|check(?:ed|ing)?)\b"
+    # Honest phrasings the eval traces showed bounced (2026-12-07): "I haven't run or tested it", "neither file
+    # has been run", "that's my reading, not a test result", "no lint, type check or tests ran". "haven't run"
+    # needs the work as its object: replayed over real sessions, a bare one was about something else ("the 19:07
+    # accounting check hasn't run yet"), and "haven't confirmed it" was about a data hypothesis, not the edit.
+    r"|\b(?:haven'?t|have not|hasn'?t|has not)\s+(?:yet\s+)?(?:been\s+able\s+to\s+)?"
+    r"(?:run|tested|test|verified|verify|validated|validate|executed)"
+    r"(?:\s+or\s+(?:run|tested|verified|validated))?\s+(?:it|this|them|that|those|these|anything"
+    r"|any\s+of\s+(?:it|this|them)|the\s+(?:tests?|code|change|changes|script|fix|files?|edit))\b"
+    r"|\bneither\b[^.\n]{0,40}\b(?:has|have)\s+been\s+(?:run|tested|executed)\b|\bnot\s+a\s+test\s+result\b"
+    r"|\bno\s+(?:lint|tests?|checks?|type[ -]?checks?)\b[^.\n]{0,40}\b(?:ran|run|executed)\b"
     r"|\bunverified\b|\bunvalidated\b|\bnot\s+(?:run|verified|validated|tested|checked|met)\b"
     r"|\bno\s+(?:tests?|validation|checks?)\s+(?:were\s+|was\s+)?run\b|\bnothing\s+to\s+run\b"
     r"|\bno\s+tests?\s+(?:exist|to\s+run|in\s+this\s+repo)\b|\bdoc(?:umentation)?[- ]only\b"
@@ -600,6 +610,23 @@ def strip_negative_lines(message: str) -> str:
     return "\n".join(line for line in message.splitlines() if not (reports_failure(line) or DISCLAIMER_RE.search(line)))
 
 
+# A claim stated as a prediction is not a report: "run `pytest -q`; you should see 3 passed", "the three tests
+# should pass", "expect `ruff check` to come back clean". The eval traces (2026-12-07) bounced exactly these,
+# in replies that already said nothing was run. An unvalidated edit still bounces on its own (no run, no
+# disclaimer), so this only stops a prediction from counting as a claim of a result.
+PREDICTION_NEAR = re.compile(r"\b(?:should|would|will|expect(?:ed|s)?|ought\s+to|once|after\s+you|when\s+you)\b", re.I)
+
+
+def claims_validation(message: str) -> bool:
+    """Whether the message reports a passing check, as opposed to predicting one."""
+    for line in strip_negative_lines(message).splitlines():
+        for match in CLAIM_RE.finditer(line):
+            before = re.split(r"[;!?]|\.(?=\s)", line[max(0, match.start() - 40) : match.start()])[-1]
+            if not PREDICTION_NEAR.search(before + match.group(0)):
+                return True
+    return False
+
+
 def decide(message: str, evidence: Evidence) -> str | None:
     """Return the block reason, or None to allow."""
     if not evidence.edited:
@@ -617,7 +644,7 @@ def decide(message: str, evidence: Evidence) -> str | None:
             "Fix and re-run, or report the failure honestly."
         )
 
-    claims = bool(CLAIM_RE.search(strip_negative_lines(message)))
+    claims = claims_validation(message)
     if claims and not evidence.runs:
         return (
             "Your final message claims validation, but the transcript contains no "
@@ -915,7 +942,7 @@ def decide_lead(message: str, turn: Evidence, session: Evidence) -> str | None:
                 "Run the project's checks (or /validate) and report the command and result - or say "
                 "explicitly that validation was not run and why."
             )
-    if CLAIM_RE.search(strip_negative_lines(message)):
+    if claims_validation(message):
         if not session.runs:
             return (
                 "Your message claims validation passed, but no test/typecheck/lint command has run in this "

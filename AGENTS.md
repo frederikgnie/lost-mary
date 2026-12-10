@@ -363,6 +363,14 @@ with `--extra`, eval traces - a `--keep-temp` reading leaves them at
 baseline, each differing verdict printed with its paragraph. Re-run it after
 changing USER_HELD or the possession check; four review rounds of PR #48
 invented wordings both ways, the replay showed what models actually write.
+`python scripts/replay-evidence.py [--baseline REF] [--extra GLOB]` does the
+same for check-evidence's message rules: every recorded check-evidence
+bounce, its reply judged by this checkout and the baseline on the "ran no
+validation" disclaimer and the "claims validation" rule, each bounce the
+change drops printed with the words that decided it. Re-run it after
+changing DISCLAIMER_RE, CLAIM_RE or claims_validation(); its first run
+(2026-12-07) caught "the 19:07 accounting check hasn't run yet" passing as a
+disclaimer for an unvalidated edit.
 
 **Where the tokens go.** `python scripts/usage.py --since 2026-09-15` sums the
 per-message `usage` every transcript under `~/.claude/projects` carries, by

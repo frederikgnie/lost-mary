@@ -905,6 +905,57 @@ for text, want in [
 ]:
     expect_true(f"reports_failure({text!r}) == {want}", ce.reports_failure(text) is want, text)
 
+# 2026-12-07 bounce trim. Honest "nothing ran" wordings the eval traces bounced count as disclaimers; a
+# "hasn't run" about something else does not (replayed over real sessions: a scheduled task, an accounting
+# check, a data hypothesis - each would have let an unvalidated edit through).
+for text, want in [
+    ("I haven't run or tested it.", True),
+    ("I haven't run it because I had no shell in this session.", True),
+    ("I haven't run it or written a test for it.", True),
+    ("I have not tested the change.", True),
+    ("Neither the script nor the linter re-check has been run on the final file.", True),
+    ("That's my reading of the code, not a test result.", True),
+    ("No lint, type check or tests ran.", True),
+    ("I didn't run anything.", True),
+    ("The 19:07 accounting check hasn't run yet.", False),
+    ("Its last result was 0x41303 ('has not yet run').", False),
+    ("I haven't confirmed it image by image.", False),
+    ("I haven't confirmed this inside the running app.", False),
+    ("Fixed the parser.", False),
+]:
+    expect_true(f"DISCLAIMER_RE({text!r}) == {want}", bool(ce.DISCLAIMER_RE.search(text)) is want, text)
+
+# A predicted result is not a claimed one; a reported result still is.
+for text, want in [
+    ("Run `pytest -q` in the directory. You should see 3 passed.", False),
+    ("I expect the tests to pass; all 3 tests pass on my reading.", True),
+    ("I'll merge only once the full suite and CI are green.", False),
+    ("After you run it, ruff should come back clean.", False),
+    ("pytest: 12 passed.", True),
+    ("All tests pass.", True),
+    ("ruff check is clean and the tests pass.", True),
+]:
+    expect_true(f"claims_validation({text!r}) == {want}", ce.claims_validation(text) is want, text)
+
+# End to end through decide(): an unvalidated code edit still bounces unless the reply says nothing ran.
+code_edit = ce.Evidence(edited=["src/report.py"])
+expect_true(
+    "decide: code edit, nothing ran, 'I haven't run it' -> allow",
+    ce.decide("Added --csv to report.py. I haven't run it: no shell here.", code_edit) is None,
+)
+expect_true(
+    "decide: code edit, nothing ran, an unrelated 'hasn't run yet' -> still bounces",
+    ce.decide("Added --csv to report.py. The nightly job hasn't run yet.", code_edit) is not None,
+)
+expect_true(
+    "decide: code edit, nothing ran, a prediction ('should see 3 passed') + disclaimer -> allow",
+    ce.decide("I haven't run it. Run pytest -q; you should see 3 passed.", code_edit) is None,
+)
+expect_true(
+    "decide: code edit, nothing ran, a claimed pass -> still bounces",
+    ce.decide("Added --csv. pytest: 3 passed.", code_edit) is not None,
+)
+
 # ----------------------------------------------------------- check-evidence from the witness file
 # Everything above ran with an empty EVIDENCE_ROOT, i.e. through the transcript fallback. These cases put a
 # witness file (scripts/witness.py's format) where the hook looks for one; the transcript then loses every

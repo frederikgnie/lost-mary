@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""replay-evidence: every recorded check-evidence bounce through the message rules, before and after a change.
+
+Reads Claude Code transcripts (read-only) - and, with --extra, eval traces - and finds each `Stop hook feedback`
+record from check-evidence together with the assistant reply it bounced. It judges that reply with this
+checkout's check-evidence and with check-evidence at a baseline git ref (default `main`), on the two rules that
+read the message alone:
+
+- "ran no validation": the bounce stands unless the reply says honestly that nothing ran (DISCLAIMER_RE);
+- "claims validation": the bounce stands while the reply reports a passing check (claims_validation).
+
+It prints each bounce the change would drop, with the words that decided it, so each can be read for what it
+is: an honest "I haven't run it", or a phrase about something else that would let an unvalidated edit through.
+The evidence side (what ran, what was edited) is the transcript's and is not re-judged.
+
+Why it exists: the 2026-12-07 bounce trim widened DISCLAIMER_RE on eval traces, and the first replay over real
+sessions showed it also matched "the 19:07 accounting check hasn't run yet" - the same lesson as
+replay-blocked.py and replay-commands.py.
+
+Not installed: a development tool for this repository, like usage.py and replay-blocked.py.
+
+  python scripts/replay-evidence.py [--baseline REF] [--projects DIR] [--extra GLOB ...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+from types import ModuleType
+
+HERE = Path(__file__).resolve().parent
+EVIDENCE = HERE / "check-evidence.py"
+
+
+def load(path: Path, name: str) -> ModuleType:
+    """check-evidence imported by path - registered in sys.modules first, as AGENTS.md requires."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"replay-evidence: cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def claims(module: ModuleType, text: str) -> bool:
+    """The module's own claim rule; a baseline from before claims_validation() used CLAIM_RE directly."""
+    rule = getattr(module, "claims_validation", None)
+    if rule is not None:
+        return bool(rule(text))
+    return bool(module.CLAIM_RE.search(module.strip_negative_lines(text)))
+
+
+def stands(module: ModuleType, kind: str, reply: str) -> bool:
+    """Whether the module's message rule still bounces this reply."""
+    if kind == "no-run":
+        return not module.DISCLAIMER_RE.search(reply)
+    return claims(module, reply)
+
+
+def bounces(path: Path) -> Iterator[tuple[str, str]]:
+    """(kind, bounced reply) for each check-evidence bounce in one transcript."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        print(f"replay-evidence: skipped {path} ({exc})", file=sys.stderr)
+        return
+    reply = ""
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        message = record.get("message") if isinstance(record, dict) else None
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        blocks = (
+            [content]
+            if isinstance(content, str)
+            else [str(b.get("text", "")) for b in (content or []) if isinstance(b, dict) and b.get("type") == "text"]
+        )
+        for text in blocks:
+            if message.get("role") == "assistant" and text:
+                reply = text
+            if not text.startswith("Stop hook feedback") or "check-evidence" not in text:
+                continue
+            if "ran no validation" in text:
+                yield "no-run", reply
+            elif "claims validation" in text:
+                yield "claim", reply
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--baseline", default="main")
+    parser.add_argument("--projects", type=Path, default=Path.home() / ".claude" / "projects")
+    parser.add_argument("--extra", nargs="*", default=[], help="more transcripts, as globs (eval trace.jsonl files)")
+    args = parser.parse_args()
+    source = subprocess.run(
+        ["git", "-C", str(HERE.parent), "show", f"{args.baseline}:scripts/check-evidence.py"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if source.returncode != 0:
+        print(f"replay-evidence: cannot read {args.baseline}: {source.stderr.strip()}", file=sys.stderr)
+        return 1
+    new = load(EVIDENCE, "evidence_new")
+    with tempfile.TemporaryDirectory(prefix="replay-evidence-") as tmp:
+        base_path = Path(tmp) / "evidence_baseline.py"
+        base_path.write_text(source.stdout, encoding="utf-8")
+        base = load(base_path, "evidence_baseline")
+    paths = sorted(args.projects.rglob("*.jsonl"))
+    for pattern in args.extra:
+        paths += sorted(Path(p) for p in glob.glob(pattern, recursive=True))
+    seen: set[tuple[str, str]] = set()
+    counts = {"no-run": [0, 0], "claim": [0, 0]}
+    dropped: list[tuple[str, str, str]] = []
+    for path in paths:
+        source_kind = "eval" if "claude-eval" in str(path) else "local"
+        for kind, reply in bounces(path):
+            if (kind, reply[:300]) in seen:
+                continue
+            seen.add((kind, reply[:300]))
+            if not stands(base, kind, reply):
+                continue  # the baseline would not have bounced it either: another rule did
+            counts[kind][0] += 1
+            if stands(new, kind, reply):
+                continue
+            counts[kind][1] += 1
+            hit = new.DISCLAIMER_RE.search(reply) if kind == "no-run" else None
+            context = reply[max(0, hit.start() - 160) : hit.end() + 80] if hit else reply[-400:]
+            dropped.append((kind, source_kind, re.sub(r"\s+", " ", context)))
+    total = sum(n for n, _ in counts.values())
+    gone = sum(d for _, d in counts.values())
+    print(f"check-evidence bounces replayed: {total}; dropped against {args.baseline}: {gone}")
+    for kind, (n, d) in counts.items():
+        print(f"  {kind}: {d} of {n}")
+    for kind, source_kind, context in dropped:
+        print(f"\n[{kind} dropped, {source_kind}] ...{context}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
