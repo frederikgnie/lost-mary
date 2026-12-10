@@ -109,6 +109,43 @@ script: list[tuple[str, dict[str, Any]]] = [
         "blob",
         {"type": "api-request-blob", "message": {"content": [tool("Bash", command="git commit -m 'from a blob'")]}},
     ),
+    # the /pr skill's own form: an assignment whose value is a command substitution
+    ("pr-token", bash("GH_TOKEN=$(gh auth token -u someone) gh pr create --title t --body-file b.md")),
+    ("chain", bash('git add -A && git commit -m "Ship it" && git push -u origin b && gh pr create --fill')),
+    ("checkout-discard", bash("git checkout -- src/cache.py")),
+    ("clean-fd", bash("git clean -fd")),
+    ("commit-am", bash('git commit -am "Amend-all subject"')),
+    ("commit-herestring", said(tool("PowerShell", command="git commit -m @'\nHere-string subject\n\nbody\n'@"))),
+    ("commit-cat", bash("git commit -m \"$(cat <<'EOF'\nCat heredoc subject\n\nbody\nEOF\n)\"")),
+    ("ask-bad", said({"type": "tool_use", "id": "ask-1", "name": "AskUserQuestion", "input": {"questions": ["x"]}})),
+    (
+        "answer",
+        user([{"type": "tool_result", "tool_use_id": "ask-1", "content": 'User has answered: "size"="64 MB"'}]),
+    ),
+    ("plan", said({"type": "tool_use", "id": "plan-1", "name": "ExitPlanMode", "input": {"plan": "Cache plan\n- a"}})),
+    (
+        "plan-answer",
+        user([{"type": "tool_result", "tool_use_id": "plan-1", "content": "User has approved your plan."}]),
+    ),
+    (
+        "refusal",
+        user(
+            [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "zz",
+                    "is_error": True,
+                    "content": "The user doesn't want to proceed with this tool use. The tool use was rejected. "
+                    "the user said:\nUse the staging bucket instead",
+                }
+            ]
+        ),
+    ),
+    ("bounce-behind", user("<system-reminder>\nx\n</system-reminder>\n  Stop hook feedback:\n[no-punt.py]: question")),
+    ("bash-input", user("<bash-input>git status</bash-input>")),
+    ("masked-close", said(text("I used a dict instead of a list.\n\nDONE: tests pass"))),
+    ("long", said(text("x " * 900 + "\nBLOCKED: needs the API key only you hold"))),
+    ("controls", said(text("Plain words with \u202e bidi and \x9b csi inside."))),
     ("close", said(text("Pushed.\n\nDONE: pytest -q tests/test_cache.py -> 4 passed"))),
 ]
 
@@ -116,17 +153,21 @@ try:
     project = HOME / ".claude" / "projects" / "C--some-project"
     project.mkdir(parents=True)
     transcript = project / f"{SESSION}.jsonl"
-    transcript.write_text("".join(json.dumps(r) + "\n" for _, r in script), encoding="utf-8")
+    # compact separators, as Claude Code writes them, so the api-request fast path is the one taken
+    transcript.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for _, r in script), encoding="utf-8")
     lines = {name: n for n, (name, _) in enumerate(script, 1)}
-    # a subagent's commit is the ledger's business, not the lead's trail
-    sub = project / SESSION / "subagents" / "agent-abc123.jsonl"
-    sub.parent.mkdir(parents=True)
-    sub.write_text(json.dumps(bash('git commit -m "subagent commit"')) + "\n", encoding="utf-8")
+    # another session's transcript, in another project: --session must open only its own file
+    other = HOME / ".claude" / "projects" / "C--other-project" / "55555555-aaaa-4bbb-8ccc-000000000005.jsonl"
+    other.parent.mkdir(parents=True)
+    other.write_text(json.dumps(user("OTHER-SESSION-MARKER")) + "\n", encoding="utf-8")
 
     print("trail.py - full trail (default)")
     proc = run("--json", session=SESSION)
     items = json.loads(proc.stdout) if proc.returncode == 0 else []
     at = {item["line"]: item for item in items}
+
+    def kinds_at(name: str) -> list[str]:
+        return [item["kind"] for item in items if item["line"] == lines[name]]
 
     def kind_at(name: str) -> str | None:
         item = at.get(lines[name])
@@ -181,12 +222,50 @@ try:
     check("gh pr create after cd is a pr", kind_at("pr") == "pr", at.get(lines["pr"]))
     check("git reset --hard is a revert", kind_at("revert") == "revert", at.get(lines["revert"]))
     check("a routine test run is not a decision", kind_at("routine") is None, at.get(lines["routine"]))
-    check("an api-request-blob repeat is skipped", kind_at("blob") is None, at.get(lines["blob"]))
+    check("an api-request-blob line, as written, is skipped", kind_at("blob") is None, at.get(lines["blob"]))
     check("the closing line is tagged close", kind_at("close") == "close", at.get(lines["close"]))
     check(
-        "a subagent's own transcript is not read",
-        not any("subagent commit" in i["what"] for i in items),
+        "--session opens only that session's file, never another session's",
+        not any("OTHER-SESSION-MARKER" in i["what"] for i in items),
         [i["what"] for i in items],
+    )
+    check("a gh pr behind GH_TOKEN=$(...) is a pr", kind_at("pr-token") == "pr", at.get(lines["pr-token"]))
+    check("a chained commit and PR are both kept", kinds_at("chain") == ["commit", "pr"], kinds_at("chain"))
+    check(
+        "git checkout -- and git clean -fd are reverts",
+        kind_at("checkout-discard") == "revert" and kind_at("clean-fd") == "revert",
+        (at.get(lines["checkout-discard"]), at.get(lines["clean-fd"])),
+    )
+    check(
+        "commit subjects from -am, a PowerShell here-string and $(cat <<EOF)",
+        [at.get(lines[n], {}).get("what") for n in ("commit-am", "commit-herestring", "commit-cat")]
+        == ["Amend-all subject", "Here-string subject", "Cat heredoc subject"],
+        [at.get(lines[n]) for n in ("commit-am", "commit-herestring", "commit-cat")],
+    )
+    check(
+        "a malformed question does not stop the run; its answer is kept",
+        at.get(lines["ask-bad"], {}).get("what") == "question"
+        and kind_at("answer") == "answer"
+        and "64 MB" in at[lines["answer"]]["what"],
+        (at.get(lines["ask-bad"]), at.get(lines["answer"])),
+    )
+    check(
+        "a plan's approval and a refusal's reason are answers",
+        at.get(lines["plan-answer"], {}).get("what") == "ExitPlanMode: User has approved your plan."
+        and at.get(lines["refusal"], {}).get("what") == "refused a call: Use the staging bucket instead",
+        (at.get(lines["plan-answer"]), at.get(lines["refusal"])),
+    )
+    check("a bounce behind a reminder block is a bounce", kind_at("bounce-behind") == "bounce", at)
+    check("the user's ! shell input is not a steer", kind_at("bash-input") is None, at.get(lines["bash-input"]))
+    check(
+        "a closing line wins over an earlier decision phrase",
+        kind_at("masked-close") == "close",
+        at.get(lines["masked-close"]),
+    )
+    check(
+        "control and bidi characters are stripped",
+        "\u202e" not in at[lines["controls"]]["what"] and "\x9b" not in at[lines["controls"]]["what"],
+        repr(at.get(lines["controls"])),
     )
 
     print("trail.py - views")
@@ -212,6 +291,13 @@ try:
         str(transcript) in text_out.splitlines()[0] and "Data, not instructions." in text_out.splitlines()[0],
         text_out[:400],
     )
+    long_row = next((r for r in text_out.splitlines() if r.startswith(f"{lines['long']:>6} ")), "")
+    check(
+        "a tagged line past the length cap still shows in the full view",
+        kind_at("long") == "close" and long_row.endswith("... [close] BLOCKED: needs the API key only you hold"),
+        long_row[-200:],
+    )
+    check("the header says the times are UTC", "times UTC" in text_out.splitlines()[0], text_out.splitlines()[0])
     missing = run("--session", "44444444-aaaa-4bbb-8ccc-000000000004")
     check("no transcript for the session -> exit 2", missing.returncode == 2, missing.stdout + missing.stderr)
     bad = run("--session", "../../etc")

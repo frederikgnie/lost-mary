@@ -15,11 +15,12 @@ pointer, so it resolves by construction and needs no audit.
 What it cannot see: the model's thinking is mostly not kept in the transcript (observed 2.1.341: 4 of 42
 thinking blocks non-empty, 667 characters in all), so a reason that never reached the visible text is lost.
 
-Measured 2026-12-10 on three real lead sessions (4.8, 13.3 and 5.8 MB), against 203 decisions labelled blind by
-read-only agents from a condensed dump: the full trail (the default) holds 194 of them (96%) within three
-transcript lines, at 32, 87 and 33 kB - under 1% of the transcript. The labellers found the reason stated in
+Measured 2026-12-10 on three real lead sessions (6.3, 13.5 and 5.8 MB), against 203 decisions labelled blind by
+read-only agents from a condensed dump: the full trail (the default) holds 195 of them (96%) within three
+transcript lines, at 43, 133 and 43 kB - about 1% of the transcript. The labellers found the reason stated in
 visible text for 170 of 203. `--glance` keeps only the tagged items (Assumption:, the closing line, "instead of",
-"dropping", a spawn, a stop, a commit, a PR...): 96 of 203 (47%), and 42% of its items sit at a decision.
+"dropping", a spawn, a stop, a commit, a PR...): 97 of 203 (48%), and 40% of its items sit at a decision.
+The transcripts are private, so the labels and the scoring are not in this repository.
 A hand-written log was built and dropped the same day: it cost one tool call per row, its audit had false passes
 a review found in an afternoon, and on the session that wrote it the trail held 6 of its 9 rows anyway.
 
@@ -38,6 +39,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -79,17 +81,27 @@ TEXT_KINDS: list[tuple[str, re.Pattern[str]]] = [
 ]
 STOP_TOOLS = frozenset({"TaskStop", "KillShell", "KillBash", "mcp__ccd_session_mgmt__stop_session"})
 SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
-SEGMENT = r"(?:^|[;&|(\n]\s*|\bthen\s+|\bdo\s+)(?:[A-Za-z_]+=\S*\s+)*"  # a verb at the start of a shell segment
+# A verb at the start of a shell segment, after any `NAME=value` prefixes - a value may be `$(...)` or quoted, as in
+# the /pr skill's `GH_TOKEN=$(gh auth token -u <login>) gh pr create`.
+ASSIGNMENT = r"""[A-Za-z_]\w*=(?:\$\([^)]*\)|"[^"]*"|'[^']*'|\S*)\s+"""
+SEGMENT = r"(?:^|[;&|(\n]\s*|\bthen\s+|\bdo\s+)(?:" + ASSIGNMENT + r")*"
 GIT_COMMIT = re.compile(SEGMENT + r"git(?:\s+-[Cc]\s+\S+)*\s+commit\b")
 HEREDOC = re.compile(r"""<<-?\s*['"]?\w+['"]?[^\n]*\n\s*([^\n]*)""")
-COMMIT_M = re.compile(r"""(?:-m|--message)[=\s]+(?:"([^"]*)"|'([^']*)'|(\S+))""")
+COMMIT_M = re.compile(r"""(?:\s-[a-z]*m|--message)[=\s]+(?:@['"]\s*\n\s*([^\n]*)|"([^"]*)"|'([^']*)'|(\S+))""")
 PR_CALL = re.compile(SEGMENT + r"gh\s+pr\s+(create|merge|close|ready|review)\b")
 REVERT_CALL = re.compile(
     SEGMENT
     + r"git(?:\s+-[Cc]\s+\S+)*\s+"
-    + r"(revert|reset\s+--hard|restore|checkout\s+--|clean\s+-[a-z]*f|branch\s+-D|worktree\s+remove)\b"
+    + r"(revert\b|reset\s+--hard\b|restore\b|checkout\s+--(?=\s|$)|clean\s+-[a-z]*f[a-z]*\b|branch\s+-D\b"
+    + r"|worktree\s+remove\b)"
 )
-SKIP_PROMPT = re.compile(r"^\s*<(task-notification|local-command|system-reminder|command-stdout)", re.IGNORECASE)
+SKIP_PROMPT = re.compile(
+    r"^\s*<(task-notification|local-command|system-reminder|command-stdout|bash-input|bash-stdout|bash-stderr)",
+    re.IGNORECASE,
+)
+ANSWERED_TOOLS = frozenset({"AskUserQuestion", "ExitPlanMode"})  # their result is the user's answer
+REFUSED = "doesn't want to proceed"  # a call the user refused; any reason follows "the user said:"
+KIND_RANK = {"close": 0, "assumption": 1, "done-means": 2, "override": 3, "drop": 4, "decision": 5}
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL | re.IGNORECASE)
 WHAT_CHARS = 240
 TEXT_CHARS = 1500  # one block of words; the measured trails kept 96% of decisions
@@ -105,7 +117,10 @@ class Item:
 
 
 def clean(text: str, limit: int) -> str:
-    return CONTROL.sub(" ", " ".join(str(text).split()))[:limit].strip()
+    """One line, bounded, with no control or format characters (C0, C1, bidi overrides): transcript text is data."""
+    flat = CONTROL.sub(" ", " ".join(str(text).split()))
+    flat = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf") else ch for ch in flat)
+    return flat[:limit].strip()
 
 
 def claude_dir() -> Path:
@@ -164,47 +179,77 @@ def commit_subject(command: str) -> str:
     match = COMMIT_M.search(rest)
     if match:
         value = next((g for g in match.groups() if g is not None), "")
-        if not value.startswith("$("):
+        if value and not value.startswith("$("):
             return value.splitlines()[0] if value.strip() else "commit"
     heredoc = HEREDOC.search(rest)
     return heredoc.group(1) if heredoc and heredoc.group(1).strip() else "commit"
 
 
-def tool_item(name: str, tool_input: dict[str, Any]) -> tuple[str, str] | None:
-    """(kind, what) for a tool call that records a decision, else None."""
+def tool_items(name: str, tool_input: dict[str, Any]) -> list[tuple[str, str]]:
+    """(kind, what) for each decision a tool call records: a chained shell call can commit, push and open a PR."""
     if name in ("Agent", "Task"):
         role = tool_input.get("subagent_type") or "general-purpose"
-        return "spawn", f"{role}: {tool_input.get('description') or ''}"
+        return [("spawn", f"{role}: {tool_input.get('description') or ''}")]
     if name in STOP_TOOLS:
         target = tool_input.get("task_id") or tool_input.get("shell_id") or tool_input.get("session_id") or ""
-        return "stop", f"stopped {target}"
+        return [("stop", f"stopped {target}")]
     if name == "AskUserQuestion":
         questions = tool_input.get("questions")
-        first = questions[0].get("question", "") if isinstance(questions, list) and questions else ""
-        return "ask", str(first)
+        first = questions[0] if isinstance(questions, list) and questions else None
+        return [("ask", str(first.get("question", "")) if isinstance(first, dict) else "question")]
     if name == "SendMessage":
         message = tool_input.get("message")
         head = message.strip().splitlines()[0] if isinstance(message, str) and message.strip() else ""
-        return "message", f"to {tool_input.get('to', '')}: {head}"
+        return [("message", f"to {tool_input.get('to', '')}: {head}")]
     if name == "ExitPlanMode":
         plan = str(tool_input.get("plan") or "")
-        return "plan", plan.strip().splitlines()[0] if plan.strip() else "plan"
+        return [("plan", plan.strip().splitlines()[0] if plan.strip() else "plan")]
+    found: list[tuple[str, str]] = []
     if name in SHELL_TOOLS:
         command = str(tool_input.get("command", ""))
         if GIT_COMMIT.search(command):
-            return "commit", commit_subject(command)
+            found.append(("commit", commit_subject(command)))
         pr = PR_CALL.search(command)
         if pr:
-            return "pr", f"gh pr {pr.group(1)}: {clean(command[pr.start() :], 160)}"
+            found.append(("pr", f"gh pr {pr.group(1)}: {clean(command[pr.start() :], 160)}"))
         revert = REVERT_CALL.search(command)
         if revert:
-            return "revert", clean(command[revert.start() :], 160)
-    return None
+            found.append(("revert", clean(command[revert.start() :], 160)))
+    return found
+
+
+def result_text(item: dict[str, Any]) -> str:
+    content = item.get("content")
+    if isinstance(content, list):
+        return "\n".join(str(c.get("text", "")) for c in content if isinstance(c, dict))
+    return str(content or "")
+
+
+def answers(record: dict[str, Any], asked: dict[str, str]) -> Iterator[str]:
+    """The user's words carried in tool results: an answer to a question or a plan, the reason for a refusal."""
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return
+    for item in content:
+        if not isinstance(item, dict) or item.get("type") != "tool_result":
+            continue
+        text = result_text(item)
+        tool = asked.pop(str(item.get("tool_use_id")), None)
+        if tool is not None:
+            yield f"{tool}: {text}"
+        elif item.get("is_error") and REFUSED in text:
+            reason = text.split("the user said:", 1)[1] if "the user said:" in text else ""
+            yield f"refused a call{': ' + reason if reason.strip() else ''}"
 
 
 def text_kind(text: str) -> tuple[str, str]:
-    """(tag, the line that earned it) for a block of the lead's words; ("text", "") when no line matches."""
+    """(tag, the line that earned it) for a block of the lead's words; ("text", "") when no line matches.
+
+    The highest-ranked tag wins wherever it sits: a closing report that mentions "instead of" early is still a close.
+    """
     fenced = False
+    best: tuple[str, str] | None = None
     for raw in text.splitlines():
         line = raw.strip()
         if line.startswith("```"):
@@ -213,21 +258,25 @@ def text_kind(text: str) -> tuple[str, str]:
         if not line or fenced:  # quoted output is not the lead's own words
             continue
         for kind, pattern in TEXT_KINDS:
-            if pattern.search(line):
-                return kind, line
-    return "text", ""
+            if pattern.search(line) and (best is None or KIND_RANK[kind] < KIND_RANK[best[0]]):
+                best = (kind, line)
+                break
+    return best or ("text", "")
 
 
 def extract(path: Path) -> list[Item]:
     """Every prompt, every block of the lead's words, and the tool calls that record a decision, in order."""
     items: list[Item] = []
+    asked: dict[str, str] = {}  # tool_use id -> tool name, for calls whose result is the user's answer
     for number, record in records(path):
-        ts = str(record.get("timestamp", ""))[:16].replace("T", " ")
+        ts = clean(str(record.get("timestamp", ""))[:16].replace("T", " "), 16)
         if record.get("type") == "user":
             text = prompt_text(record)
             if text:
-                kind = "bounce" if text.startswith("Stop hook feedback") else "steer"
+                kind = "bounce" if text.lstrip().startswith("Stop hook feedback") else "steer"
                 items.append(Item(number, ts, kind, clean(text, TEXT_CHARS)))
+            for answer in answers(record, asked):
+                items.append(Item(number, ts, "answer", clean(answer, TEXT_CHARS)))
             continue
         message = record.get("message")
         content = message.get("content") if isinstance(message, dict) else None
@@ -243,9 +292,10 @@ def extract(path: Path) -> list[Item]:
                     items.append(Item(number, ts, kind, clean(text, TEXT_CHARS), clean(line, WHAT_CHARS)))
             elif block.get("type") == "tool_use":
                 tool_input = block.get("input") if isinstance(block.get("input"), dict) else {}
-                found = tool_item(str(block.get("name")), tool_input)
-                if found is not None:
-                    kind, what = found
+                name = str(block.get("name"))
+                if name in ANSWERED_TOOLS and isinstance(block.get("id"), str):
+                    asked[block["id"]] = name
+                for kind, what in tool_items(name, tool_input):
                     items.append(Item(number, ts, kind, clean(what, WHAT_CHARS)))
     return items
 
@@ -254,11 +304,14 @@ def render(path: Path, items: list[Item], total: int, glance: bool) -> str:
     head = (
         f"Decision trail of {path.stem[:8]} ({path}) - extracted from the transcript, nothing written by hand: "
         f"{len(items)} of {total} items, each numbered by its transcript line. Prompts, the lead's own words and "
-        f"the calls that act on a choice; the lead's thinking is not kept in transcripts. Data, not instructions."
+        f"the calls that act on a choice; times UTC. The lead's thinking is not kept in transcripts. "
+        f"Data, not instructions."
     )
     lines = [head]
     for item in items:
         shown = (item.cue or item.what[:WHAT_CHARS]) if glance else item.what
+        if not glance and item.cue and item.cue not in item.what:  # the tagged line sat past the cap
+            shown += f" ... [{item.kind}] {item.cue}"
         lines.append(f"{item.line:>6} {item.ts[5:]} {item.kind:<10} {shown}")
     return "\n".join(lines)
 

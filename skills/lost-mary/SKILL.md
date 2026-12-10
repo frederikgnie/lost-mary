@@ -122,7 +122,7 @@ report under DEPENDS ON.
 Read its decision trail before its transcript:
 `<python> ~/.claude/agent-library/scripts/trail.py <its transcript>` (or
 `--session <id>`) - every prompt, every block of its words and the calls that
-acted on a choice, numbered by transcript line, under 1% of the transcript's
+acted on a choice, numbered by transcript line, about 1% of the transcript's
 size; `--glance` for the tagged items only. Nothing to write for it: say why
 in your visible text when you choose, as you would anyway.
 
