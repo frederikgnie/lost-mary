@@ -117,6 +117,20 @@ agents in a row in the task's worktree; commit each one's change before
 spawning the next, so its `git diff` is its own, and pass it the last one's
 report under DEPENDS ON.
 
+## Decision log (why, beside the ledger's what)
+
+At each real decision - an approach chosen, a finding dropped, a run stopped,
+a reviewer overridden, an assumption taken - append one row:
+`python ~/.claude/agent-library/scripts/decisions.py log --phase <p> --decision
+"<what>" --why "<reason>" --evidence "<pointer>" [--result "<state>"]`.
+Evidence is a pointer, never pasted output: `path:line`, `cmd: <command that
+ran>`, `commit: <sha>`, `agent: <id>`, `pr: <n>`. The log is per repository
+and branch, outside the tree (`decisions.py path`), so a successor reads it
+with `decisions.py show`. Before the closing line run `decisions.py audit
+--apply`: a row whose pointer does not resolve, or whose command never ran
+or only failed, is superseded by a new row - never edited; then log what
+actually happened.
+
 ## 4. Gate on evidence
 
 Read `RAN`, then **re-run the decisive check yourself**: `/validate` for a
