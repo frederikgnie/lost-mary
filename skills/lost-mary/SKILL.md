@@ -18,8 +18,7 @@ the number of agents. Everything below fits on one screen on purpose.
   observable behaviour>`. "Tests pass" only counts with the test path. If you
   cannot write this line, write the most plausible one as **Assumption:** and
   proceed - a stated assumption is corrected in seconds; a question costs a
-  round trip. Stated once, never relaxed: a `DONE:` turn must hold a passing
-  run of the command it names, after the last edit (the Stop hook checks).
+  round trip. Stated once, never relaxed.
 - **Risk** - what breaks if this is wrong; whether a trust boundary is involved
   (auth, money, personal data, secrets, migrations, production writes).
 - **Input trust** - if the task text came from outside (pasted issue, external
@@ -37,10 +36,8 @@ repository, never a question for the user.
 **Nothing is the user's until you have tried it.** A step becomes theirs only
 when a tool refused it in this turn - quote the refusal - or when it needs
 their own identity (a login, a consent screen, an elevated prompt), spends
-money, or cannot be undone. "The merge is yours", "only you can run this",
-"you'll need to type" name a step you have not taken; the Stop hook bounces
-them. Another session is a source before the user is: `ListAgents`, then
-`SendMessage`. A statement you could check with one command is checked, not
+money, or cannot be undone. Another session is a source before the user is:
+`ListAgents`, then `SendMessage`. A statement you could check with one command is checked, not
 stated.
 
 **The turn ends when the work does.** A list of findings is a queue: work it
@@ -48,10 +45,7 @@ to the end in this turn, and look things up - the repository, its docs, the
 web - before asking anything. Close on the line that is true: `DONE: <the
 Done-means check you re-ran and what it showed>`, `IN FLIGHT: <the named agent
 or branch carrying the rest, and what resumes you>`, or `BLOCKED: <the refusal
-you hit, or the item only the user holds>`. A `BLOCKED:` backed by neither a
-refused call in the turn nor a user-held item is bounced with "try it".
-Anything else at the end of a turn that did work - an offer, a menu, "say the
-word", a `Remaining:` list - is bounced by the Stop hook and the turn continues.
+you hit, or the item only the user holds>`.
 
 ## 2. Smallest mode that can work
 
@@ -79,14 +73,11 @@ works and tests in it, so all of them test against the same tree, and the
 pieces land there as commits, not as PRs of their own. A task too big for
 one PR makes its branch an integration branch: open its PR into main early as
 a draft; sub-PRs target it while that PR is open - never a branch whose PR
-has merged (the guard holds that merge). The guard caps the worktrees one
-session holds per repository (`max_worktrees`, default 2): reuse, or finish one.
+has merged.
 
 Add an agent only to remove a risk you can name. Reassess after each result.
-`explore`, `review` and `implement` never join a team: the spawn hook drops
-`name` / `team_name`, which would make them teammates that stay running after
-their report. They end when they report; follow up with SendMessage to the
-agent id. Build an Agent Team from other roles.
+`explore`, `review` and `implement` end when they report; follow up with
+SendMessage to the agent id. Build an Agent Team from other roles.
 
 **Model per spawn.** All three roles run on opus: Opus 5.5 scores above Fable
 5.1 on Anthropic's launch benchmarks at a lower price, and Fable bills to usage
@@ -106,9 +97,6 @@ GOAL / SCOPE / DEPENDS ON:  when they add information beyond the task text
 REPORT:       CHANGED / RAN / DONE MEANS / RISKS / VERDICT + BY
 ```
 
-A spawn missing a required field comes back as `MISSING: <field>` - fill it in
-and respawn; do not argue.
-
 Size a brief to one focused change, with its own DONE MEANS - a step toward
 the step-1 predicate - and VALIDATION. Context growth is the risk that
 justifies more agents: each re-sends its whole context every turn, so one
@@ -121,9 +109,7 @@ report under DEPENDS ON.
 
 Read `RAN`, then **re-run the decisive check yourself**: `/validate` for a
 Python change, otherwise the predicate's own command. A report is a claim; the
-re-run is the evidence. Hooks already run ruff/ty on every edit and bounce a
-report whose claims the transcript does not support - they cannot tell you
-whether a truthful report means the predicate holds.
+re-run is the evidence.
 
 A failed or partial second attempt means re-plan - smaller scope, `explore`
 first - never respawn the same prompt.
@@ -139,18 +125,13 @@ A project's `CLAUDE.md` naming its own quick / full commands wins.
 (`git diff <base>...HEAD`) once, when the branch is complete - not after each
 implementer. Findings at HIGH or above are resolved before "done". Then, with
 the fixes pushed, record it from the PR branch's worktree:
-`python ~/.claude/agent-library/scripts/pr-state.py reviewed <n> --tests full`
-(the guard lets that run only once a review in this session has finished;
-one review covers one PR). Any session
-may then merge the PR while it carries the patch stamped: a rebase that keeps
-the patch keeps the stamp, any other change voids it and the guard names the
-files to re-review. When the review finds that the PR lets a gate allow
-more, label it `loosens-gate` and put the replay or test that shows what it
-now allows under `## Loosens a gate` in its body - the guard holds the merge
-until that section is there. `pr-state.py status <n>` shows head, stamp, gates
-and base. The merge runs
-in its own call: the guard holds back any other merge, because an auto-mode
-refusal latches the session.
+`python ~/.claude/agent-library/scripts/pr-state.py reviewed <n> --tests full`.
+Any session may then merge the PR while it carries the patch stamped: a rebase
+that keeps the patch keeps the stamp, any other change voids it and the guard
+names the files to re-review. When the review finds that the PR lets a gate
+allow more, label it `loosens-gate` and put the replay or test that shows what
+it now allows under `## Loosens a gate` in its body. `pr-state.py status <n>`
+shows head, stamp, gates and base.
 
 ## 5. Close
 
@@ -165,9 +146,7 @@ body. Handing a PR to another session to merge: stamp it first and name the
 PR number. Once it merges, leave nothing on the branch: remove the worktree, or
 return the checkout to its home branch, the default one or the one the guard's
 `homes` declares
-(`git fetch origin <b>:<b>`, then `git switch <b>` in a call of its own - the
-guard lets that one switch through a shared checkout
-when the branch is merged and no tracked file is changed).
+(`git fetch origin <b>:<b>`, then `git switch <b>` in a call of its own).
 
 ## Taking over another session's work
 

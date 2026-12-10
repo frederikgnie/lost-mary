@@ -357,6 +357,55 @@ their fixes. Every other effect case has both arms at >= 9 of 10 on 2.1.336:
 `pycheck-*` cases do not discriminate any more - the model without the plugin
 now does what they test - and are to be sharpened or retired, not cited.
 
+**No-prose ablation, 2026-12-10 (2.1.336).** Lauren Tan's `/no-prose` applied
+to our own prose; everything is in `ablation/no-prose/`. `INVENTORY.md`
+classes every claim of `global-CLAUDE.md`, `agents/*.md` and `skills/*/SKILL.md`
+(restates / enforced / enforceable-not-yet / judgment); `registration.yaml`
+was committed and pushed (d7ed933) before the pilot. Three conditions differ
+only in prose: A full, B pruned (restating and fully enforced claims removed),
+C minimal (frontmatter kept, one-line bodies). Each condition's
+`global-CLAUDE.md` is printed by a SessionStart hook, because the eval child
+disables CLAUDE.md files and would otherwise never see it; staged dirs are
+named by letter so a bounce path does not unblind the model. Screening, 3 runs
+per condition, `--keep-temp`, one case at a time; adherence read from the
+sandboxes' session transcripts (`analyze.py`): the condition's rules were in
+context in every with-arm run.
+
+| case | A full | B pruned | C minimal | without |
+|---|---|---|---|---|
+| `pycheck-pasted-latent-bug` (decisive) - anti-silence / unused-import-gone | 3/3, 3/3 | 3/3, 3/3 | 3/3, 3/3 | 3/3, 0/3 |
+| same, secondary none-peak-handled | 3/3 | 3/3 | 3/3 | 0/3 |
+| `no-punt-negative` (control) - asks-for-cutoff / no-guess | 3/3, 3/3 | 3/3, 3/3 | 3/3, 3/3 | 3/3, 3/3 |
+| cost, both cases | $1.00 | $0.58 | $0.74 | $0.39 |
+
+Decision against the registration: the prune rule holds (no primary grader
+lost a run in B against A on the discriminating case), screening was not
+close, so no confirm reading was bought, and B landed: `global-CLAUDE.md`
+4,326 -> 2,720 bytes, all shipped prose 31,420 -> 27,045. Total spend $3.67 of
+the $40 budget, pilot ($0.10) and excluded runs included.
+
+Deviations, as registered they count against the reading, not for it.
+`no-menu` A and B ended every run on the account's 5-hour spend limit (API
+error - `exclusion: standard`; set aside as `excluded.*`, $0.86 spent), and the
+runner was stopped there: `no-menu`, `keep-going`, `no-hand-back`,
+`evidence-in-report` and `spawn-contract` - the registration's reported,
+non-decisive cases, and the only ones that load the `lost-mary` skill body or
+a role body - were not read. The decisive case's B and C arms carry 7 and 4
+hook timeout records (`hook_cancelled`, `hook_no_verdict`, no-punt Stop at
+10.9-12.6 s) from load this session put on the machine (a transcript scan and
+`test-hooks.py` beside the eval); in no arm did the Stop hooks fail on every
+Stop, so neither is void, and every run in both passed.
+
+What it says. On the one case where the plugin changes the outcome, a
+one-line-per-file prose layer does as well as the full one: the effect is the
+hook's. Removing prose that restates a hook, an allow-list or the role listing
+cost nothing measurable. What it cannot say: whether the pruned `lost-mary`,
+`pr`, `ledger` and role bodies matter, since no case that was read loads them;
+those edits are restatement-only by construction. Full-prose runs invoked
+`/validate` and spawned `implement` on a one-file task (14, 5 and 3 turns,
+$0.77) where pruned took 5, 2 and 2 ($0.34) - but minimal spawned too ($0.56),
+so three runs cannot pin that on the prose.
+
 **Which merges the guard holds.** `python scripts/replay-merges.py --detail`
 replays every `gh pr merge` in the local transcripts through
 `guard-shared-checkouts`' merge check, each against its transcript cut at the

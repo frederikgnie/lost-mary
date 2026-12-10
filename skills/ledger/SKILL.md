@@ -14,8 +14,7 @@ path on Windows; `python3` elsewhere), with N = `$ARGUMENTS` or 8 when empty:
 ```
 
 Show the output verbatim, then one line on which entries matter for the task
-at hand. `edited` and `ran` are evidence; `claimed` is the agent's own words;
-when a report and the ledger disagree, the ledger is right.
+at hand. `edited` and `ran` are evidence; `claimed` is the agent's own words.
 
 The ledger lives in `~/.claude/agent-library/ledger/<project>/`, one file per
 subagent stop and per lead turn that changed something. `--latest` picks the

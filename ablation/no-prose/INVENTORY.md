@@ -13,6 +13,11 @@ the plugin ships. Each claim gets one class:
 - **P** enforceable but not yet. Keep the prose; the check is proposed below.
 - **J** judgment, or an operational / security guardrail. Keep.
 
+**Landed 2026-12-10**: the prune rule held (AGENTS.md, "No-prose ablation"),
+so the pruned text is now the live prose. Condition A of the reading is the
+prose at d7ed933; `stage-variant.ps1 -Variant full` now stages the landed
+text.
+
 The pruned text is `ablation/no-prose/pruned/`; `minimal/` keeps each file's
 frontmatter and replaces its body with one line. Frontmatter (descriptions,
 `tools`, `model`) is identical in all three conditions: it is the routing

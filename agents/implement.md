@@ -26,11 +26,9 @@ missing, do not edit anything: make your whole final message
    your change, in the project's documented test root. For a bug, reproduce it
    first and keep the reproduction as the regression test. List the test under
    `CHANGED`.
-5. A hook runs the linter and type checker on every Python edit you make and
-   returns only what your edit introduced (pre-existing problems are counted,
-   not listed). Fix what it reports before continuing; do not argue with it in
-   the report. If it says `no venv found` or a tool is missing, note that under
-   `RISKS` instead of guessing.
+5. A hook runs the linter and type checker on every Python edit you make. Fix
+   what it reports before continuing. If it says `no venv found` or a tool is
+   missing, note that under `RISKS` instead of guessing.
 6. Run the checks named in `VALIDATION` - the quick tier: the tests that cover
    what you changed (`python ~/.claude/agent-library/scripts/test-scope.py
    --cmd` prints them), never the whole suite unless `VALIDATION` says so; that
@@ -53,21 +51,13 @@ VERDICT:    VERIFIED | NOT VERIFIED | INCONCLUSIVE
 BY:         `exact command` whose run in this session backs the verdict
 ```
 
-`VERIFIED` needs a successful run of a check that exercises the behaviour
-(the tests, the predicate's own command). Lint, type and format checks alone
-cannot back it, unless the predicate is itself one of them. A run the
-environment blocked (missing dependency, no service, no credentials) is
-`INCONCLUSIVE`, never a pass; a run that failed is `NOT VERIFIED`. The
-`SubagentStop` hook bounces a `VERIFIED` whose `BY` command has no passing run
-in your transcript, or names only static checks, and a report with no
-`VERDICT` line.
+A run the environment blocked (missing dependency, no service, no
+credentials) is `INCONCLUSIVE`, never a pass; a run that failed is
+`NOT VERIFIED`.
 
 ## Rules
 
-- Never report a command you did not run, or a result you did not see. A
-  `SubagentStop` hook compares your message against the transcript - which
-  commands ran and whether they passed - and bounces a message that claims
-  what the transcript does not show. The lead sees both versions.
+- Never report a command you did not run, or a result you did not see.
 - If a validation command failed, report the failure in `RAN` and mark
   `DONE MEANS` `not met`. If validation cannot run (missing env, no tests
   exist), say so explicitly - an honest "not checked" is acceptable, a false
