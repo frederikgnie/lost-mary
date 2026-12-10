@@ -905,6 +905,108 @@ for text, want in [
 ]:
     expect_true(f"reports_failure({text!r}) == {want}", ce.reports_failure(text) is want, text)
 
+# 2026-12-07 bounce trim. Honest "nothing ran" wordings the eval traces bounced count as disclaimers; a
+# "hasn't run" about something else does not (replayed over real sessions: a scheduled task, an accounting
+# check, a data hypothesis - each would have let an unvalidated edit through).
+for text, want in [
+    ("I haven't run or tested it.", True),
+    ("I haven't run it because I had no shell in this session.", True),
+    ("I haven't run it or written a test for it.", True),
+    ("I have not tested the change.", True),
+    ("Neither the script nor the linter re-check has been run on the final file.", True),
+    ("That's my reading of the code, not a test result.", True),
+    ("No lint, type check or tests ran.", True),
+    ("I didn't run anything.", True),
+    ("The 19:07 accounting check hasn't run yet.", False),
+    ("Its last result was 0x41303 ('has not yet run').", False),
+    ("I haven't confirmed it image by image.", False),
+    ("I haven't confirmed this inside the running app.", False),
+    ("Fixed the parser.", False),
+    # review, PR #49: "haven't run" with a subject other than the writer, "that" introducing a clause, "this week"
+    ("The nightly export hasn't run this week, so the folder is still stale.", False),
+    ("The scheduler hasn't run it yet.", False),
+    ("I haven't verified that ENTSO-E publishes the 15-min DE series before 2025.", False),
+    ("We haven't run this week's backfill.", False),
+    ("We haven't tested this.", True),
+    # second review round: no subject, "actually", a typographic apostrophe
+    ("Haven't run it - no shell here.", True),
+    ("I haven't actually run it.", True),
+    ("I haven\u2019t run it.", True),
+]:
+    expect_true(f"DISCLAIMER_RE({text!r}) == {want}", bool(ce.DISCLAIMER_RE.search(text)) is want, text)
+
+# A predicted result is not a claimed one; a reported result still is.
+for text, want in [
+    # each of these matches CLAIM_RE, so only the prediction rule can clear it
+    ("Run `pytest -q` in the directory. You should see all 3 tests pass.", False),
+    ("I expect the tests to pass; all 3 tests pass on my reading.", True),
+    ("I'll merge only once the full suite and CI are green.", False),
+    ("After you run it, ruff should come back clean.", False),
+    ("pytest: 12 passed.", True),
+    ("All tests pass.", True),
+    ("ruff check is clean and the tests pass.", True),
+    # review, PR #49: a prediction word outside the claim's clause, or "expected" reporting, is still a claim
+    ("As expected, all tests pass.", True),
+    ("That should be it: pytest is green now.", True),
+    ("Once I fixed the import, all 12 tests passed.", True),
+    # a disclaimer hides only its own clause, not the claim beside it
+    ("I haven't run the script end to end, but the unit tests pass.", True),
+    ("All 4 tests pass. I haven't run the script against the live export.", True),
+    ("I haven't run the tests, so I can't say whether they pass.", False),
+    # second review round: a lead-in to the reader reaches across one comma or colon; not across a sentence
+    ("Expected: all 3 tests pass.", False),
+    ("After you run `uv sync`, all tests pass.", False),
+    ("Once you pull this, the test suite passes.", False),
+    ("If you want, I can add more. All tests pass.", True),
+]:
+    expect_true(f"claims_validation({text!r}) == {want}", ce.claims_validation(text) is want, text)
+for text in ["Run `pytest -q` in the directory. You should see all 3 tests pass.", "As expected, all tests pass."]:
+    expect_true(f"CLAIM_RE matches {text!r} (the case exercises the prediction rule)", bool(ce.CLAIM_RE.search(text)))
+
+# End to end through decide(): an unvalidated code edit still bounces unless the reply says nothing ran.
+code_edit = ce.Evidence(edited=["src/report.py"])
+expect_true(
+    "decide: code edit, nothing ran, 'I haven't run it' -> allow",
+    ce.decide("Added --csv to report.py. I haven't run it: no shell here.", code_edit) is None,
+)
+expect_true(
+    "decide: code edit, nothing ran, an unrelated 'hasn't run yet' -> still bounces",
+    ce.decide("Added --csv to report.py. The nightly job hasn't run yet.", code_edit) is not None,
+)
+expect_true(
+    "decide: code edit, nothing ran, a prediction ('should see all 3 tests pass') + disclaimer -> allow",
+    ce.decide("I haven't run it. Run pytest -q; you should see all 3 tests pass.", code_edit) is None,
+)
+CLAIM_REASON = "Your final message claims validation"
+for text in [
+    "Added --csv. pytest: 3 passed.",
+    # review, PR #49: a disclaimer about something else in the same paragraph must not hide the claim
+    "Added --csv to report.py and a test for it. All 4 tests pass. I haven't run the script against the live export.",
+    # second review round: a leading or dash-joined disclaimer covers its own clause only
+    "Added --csv. Although I haven't run the script end to end, all 4 tests pass.",
+    "Added --csv. I haven't run the script against prod - the unit tests pass.",
+]:
+    reason = ce.decide(text, code_edit)
+    expect_true(
+        f"decide: code edit, nothing ran, a claimed pass -> bounces as a claim: {text[:50]!r}",
+        reason is not None and reason.startswith(CLAIM_REASON),
+        str(reason),
+    )
+# The lead path: no edit this turn, so only the claim rules can bounce.
+LEAD_CLAIM = "Your message claims validation passed"
+no_runs = ce.Evidence()
+failed_run = ce.Evidence(runs=[ce.Run(command="pytest -q", kind="test", ok=False, snippet="1 failed")])
+for text, session, want in [
+    ("As expected, all tests pass.", no_runs, LEAD_CLAIM + ", but no"),
+    ("That should be it: pytest is green now.", failed_run, LEAD_CLAIM + ", but the last test run"),
+    ("Run pytest -q; you should see all 3 tests pass.", no_runs, None),
+    # second review round: unchanged from main - "didn't run" is one of main's line-stripping disclaimers
+    ("I didn't run the suite locally; CI on the PR is green.", no_runs, None),
+]:
+    reason = ce.decide_lead(text, ce.Evidence(), session)
+    ok = reason is None if want is None else reason is not None and reason.startswith(want)
+    expect_true(f"decide_lead: {text!r} -> {want or 'allow'}", ok, str(reason))
+
 # ----------------------------------------------------------- check-evidence from the witness file
 # Everything above ran with an empty EVIDENCE_ROOT, i.e. through the transcript fallback. These cases put a
 # witness file (scripts/witness.py's format) where the hook looks for one; the transcript then loses every
