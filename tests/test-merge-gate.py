@@ -136,7 +136,7 @@ GH_DOWN: list[bool] = [False]
 
 
 def fake_gh(args: list[str], cwd: str | None = None) -> Any:
-    GH_CALLS.append(args)
+    GH_CALLS.append([*args, f"GH_REPO={os.environ.get('GH_REPO', '')}"])
     if GH_DOWN[0]:
         return None
     if args[:2] == ["pr", "view"]:
@@ -502,9 +502,9 @@ def unnamed(shape: str, history: str = T_OWN) -> tuple[str | None, list[list[str
 
 
 for shape, asked, gits in (
-    ("gh pr merge --squash", ["pr", "view"], 0),
-    ("gh pr merge feat/x --squash", ["pr", "view", "feat/x"], 0),
-    (f"GH_REPO={LM} gh pr merge --squash", ["pr", "view", "feat/gate", "-R", LM], 1),
+    ("gh pr merge --squash", ["pr", "view", "GH_REPO="], 0),
+    ("gh pr merge feat/x --squash", ["pr", "view", "feat/x", "GH_REPO="], 0),
+    (f"GH_REPO={LM} gh pr merge --squash", ["pr", "view", f"GH_REPO={LM}"], 0),
 ):
     held, calls, _ = unnamed(shape)
     check(
@@ -512,14 +512,7 @@ for shape, asked, gits in (
         held is not None and "loosens-gate" in held and calls == [asked] and len(GIT_CALLS) == gits,
         f"{held} {calls} {GIT_CALLS}",
     )
-git("switch", "-q", "--detach")
-held, calls, err = unnamed(f"GH_REPO={LM} gh pr merge --squash")
-check(
-    "gate: ... GH_REPO on a detached HEAD -> a notice, gh not asked, its own review decides",
-    held is None and not calls and "git cannot say which branch" in err,
-    f"{held} {calls} {err}",
-)
-git("switch", "-q", "feat/gate")
+check("gate: ... GH_REPO is set for that call only", "GH_REPO" not in os.environ)
 held, calls, _ = unnamed('gh pr merge "$PR" --squash')
 check(
     "gate: ... a PR named by a variable -> neither gh nor git asked, its own review decides",
@@ -529,7 +522,7 @@ check(
 held, calls, _ = unnamed(f"gh pr merge 41 -R {LM} --squash")
 check(
     "gate: ... a literal PR takes the literal path only",
-    held is not None and calls == [["pr", "view", "41", "-R", LM]] and not GIT_CALLS,
+    held is not None and calls == [["pr", "view", "41", "-R", LM, "GH_REPO="]],  # stale_branch may ask git
     f"{calls} {GIT_CALLS}",
 )
 GH_DOWN[0] = True

@@ -2032,20 +2032,26 @@ def check_merge(
 def unnamed_gate(module: Any, tokens: list[str], native: str) -> str | None:
     """The `loosens-gate` hold for a merge naming no literal PR - no argument (the branch's PR) or a branch name:
     gh is asked which PR that is, in the directory the merge runs in, for its label and body only - a review stamp
-    still covers a literal PR alone. No argument and no repository: gh's own lookup, as the merge's (the branch's
-    upstream, not its local name). No argument with GH_REPO: the branch checked out there, read with git and named
-    (`gh pr view -R <r>` with no argument is refused, while `GH_REPO=<r> gh pr merge` runs). A variable or
-    substitution names nothing gh can be asked about now, and an answer gh or git cannot give is a notice, not a
-    hold: the session's own review is what such a merge rests on."""
+    still covers a literal PR alone. No argument: gh's own lookup, as the merge's (the branch's upstream, not its
+    local name) - with a repository named, through GH_REPO for that one call, since `gh pr view -R <r>` with no
+    argument is refused while `GH_REPO=<r> gh pr merge` runs. A variable or substitution names nothing gh can be
+    asked about now, and an answer gh cannot give is a notice, not a hold: the session's own review is what such a
+    merge rests on."""
     repo, ref = merge_ref(tokens)
-    if re.search(r"[$`{%]", repo + ref):
+    if re.search(r"[$`{%\x00]", repo + ref):  # a NUL could not go into the environment: no raise into fail-open
         return None
     if repo and not ref:
-        ref = (module.git(Path(native), "branch", "--show-current") or "").strip()
-        if not ref:
-            notice("git cannot say which branch this merge's PR is on - its `loosens-gate` label was not checked")
-            return None
-    pr = module.view(ref, repo or None, native)
+        saved = os.environ.get("GH_REPO")
+        os.environ["GH_REPO"] = repo
+        try:
+            pr = module.view("", None, native)
+        finally:
+            if saved is None:
+                os.environ.pop("GH_REPO", None)
+            else:
+                os.environ["GH_REPO"] = saved
+    else:
+        pr = module.view(ref, repo or None, native)
     for note in module.drain_notes():
         notice(note)
     if pr is None:
