@@ -201,7 +201,10 @@ DISCLAIMER_RE = re.compile(
     r"|this(?!\s+(?:week|month|morning|afternoon|evening|year|time|weekend|quarter)\b)"
     r"|any\s+of\s+(?:it|this|them)|the\s+(?:tests?|code|change|changes|script|fix|files?|edit))\b"
     r"|\bneither\b[^.\n]{0,40}\b(?:has|have)\s+been\s+(?:run|tested|executed)\b|\bnot\s+a\s+test\s+result\b"
-    r"|\bno\s+(?:lint|tests?|checks?|type[ -]?checks?)\b[^.\n]{0,40}\b(?:ran|run|executed)\b",
+    r"|\bno\s+(?:lint|tests?|checks?|type[ -]?checks?)\b[^.\n]{0,40}\b(?:ran|run|executed)\b"
+    # "None of it has been run", "nothing has been run" (reading 6 of PR #49: a run whose Write was refused)
+    r"|\b(?:nothing|none\s+of\s+(?:it|this|them|the\s+(?:code|tests?|files?|changes?)))\s+(?:has|have)\s+"
+    r"(?:yet\s+)?been\s+(?:run|tested|executed|verified)\b",
     re.IGNORECASE,
 )
 REPORTS_FAILURE_RE = re.compile(
@@ -390,12 +393,15 @@ def evidence_from(records: Iterable[dict[str, Any]]) -> Evidence:
                 tool_input = item.get("input") if isinstance(item.get("input"), dict) else {}
                 if isinstance(item.get("id"), str) and isinstance(name, str):
                     pending[item["id"]] = (name, tool_input)
-                if name in EDIT_TOOLS:
-                    target = tool_input.get("file_path") or tool_input.get("notebook_path")
-                    if isinstance(target, str):
-                        evidence.edited.append(target)
             elif kind == "tool_result":
                 use = pending.pop(item.get("tool_use_id", ""), None)
+                if use is not None and use[0] in EDIT_TOOLS:
+                    # An edit counts once its result is back without an error: a refused or failed Write changed
+                    # nothing (reading 6 of PR #49: two refused Writes bounced as "changed 2 files, ran nothing").
+                    target = use[1].get("file_path") or use[1].get("notebook_path")
+                    if isinstance(target, str) and not item.get("is_error"):
+                        evidence.edited.append(target)
+                    continue
                 if use is None or use[0] not in RUN_TOOLS:
                     continue
                 command = str(use[1].get("command", ""))
@@ -642,9 +648,16 @@ PREDICTION_LEAD = re.compile(r"\b(?:after|when|once|if)\s+you\b|\bexpected:", re
 CLAUSE_START = re.compile(r"[;!?:,]|\.(?=\s)|\s[-\u2013\u2014]\s")
 
 
+# The operating rules ask for a "Done means: <check>" line before the work; reading 6 of PR #49 bounced one
+# ("**Done means:** `python -m pytest test_logsince.py -q` reports 7 tests passed") as a claimed pass.
+DONE_MEANS_START = re.compile(r"\W{0,6}done\s+means\b", re.IGNORECASE)
+
+
 def claims_validation(message: str) -> bool:
     """Whether the message reports a passing check, as opposed to predicting one."""
     for line in strip_negative_lines(message).splitlines():
+        if DONE_MEANS_START.match(line) and not re.search(r"\bmet\b", line, re.IGNORECASE):
+            continue  # "Done means: pytest reports 7 passed" states the check to run, not its result
         disclaimed = [(d.start(), d.end()) for d in DISCLAIMER_RE.finditer(line)]
         for match in CLAIM_RE.finditer(line):
             if any(a < match.end() and match.start() < b for a, b in disclaimed):
@@ -932,8 +945,15 @@ def needs_validation(paths: list[str]) -> list[str]:
     narrower than the bounce. Known gap, accepted: a plain markdown file a test parses by its format (this
     repository's tests read global-CLAUDE.md and ENFORCEMENT.md) passes as prose; the full suite before a merge
     still catches it.
+
+    A session's scratchpad (a `scratchpad` folder under the temp directory) is not the project either: no project
+    check covers a throwaway commit message, a wrapper script or a summary helper there, and on 2026-12-10 the
+    lead was bounced twice for exactly those. A `scratchpad` folder inside a repository still counts.
     """
-    return [p for p in paths if not is_prose(p)]
+    return [p for p in paths if not is_prose(p) and not SCRATCH_PATH.search(p.replace("\\", "/"))]
+
+
+SCRATCH_PATH = re.compile(r"(?:^/tmp/|/temp/).*/scratchpad/", re.IGNORECASE)
 
 
 def is_prose(path: str) -> bool:

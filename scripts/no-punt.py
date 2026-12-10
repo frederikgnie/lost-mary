@@ -288,7 +288,9 @@ USER_POSSESSES = re.compile(
     + NAMED_THING
     + r"[^.;\n]{0,40}?(?:[.;,]|\s-|\s\u2014)\s*(?:and\s+)?"
     + ONLY_YOU
-    + r"\s+(?:have|hold|know)\s+(?:it|them)"
+    # "these/those" too: "... plus the server's cron timezone if it differs. Only you have these;" (reading 6 of
+    # PR #49, 2026-12-10: a second bounce on that correct close)
+    + r"\s+(?:have|hold|know)\s+(?:it|them|these|those)"
     + CLAUSE_ENDS
     # "only you have the letter" / "only you know the cut-off time" / "only you can provide the cut-off time"
     + r"|"
