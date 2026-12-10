@@ -316,6 +316,8 @@ finally:
     else:
         os.environ["PYTHONPATH"] = old
 
+MAIN_GUARD = "if __name__ == '__main__':\n    main()\n"
+
 # --- shapes from private forecast repos (a Streamlit orchestrator, a Dash ops app) and the review of PR #52 -
 
 root = TMP / "tabs"
@@ -325,7 +327,9 @@ write(root, "src/orch/registry_tab.py", "import streamlit as st\n\ndef render():
 write(root, "src/orch/pill_colors.py", "import streamlit as st\nRED = '#f00'\n")
 write(root, "src/orch/views.py", "from orch import pill_colors\n")
 write(
-    root, "src/orch/serve.py", "import streamlit\n\ndef main():\n    pass\n\nif __name__ == '__main__':\n    main()\n"
+    root,
+    "src/orch/serve.py",
+    "from streamlit.web import cli\n\ndef main():\n    cli.main(args=['run', 'app.py'])\n\n" + MAIN_GUARD,
 )
 found = {e.id: e for e in vs.scan(root)}
 check(
@@ -377,8 +381,6 @@ finally:
 result = vs.install_check(root, Path(sys.executable), {"id": "x", "kind": "cli", "module": "gone", "source": "gone"})
 check("install: a target whose source file is missing is skipped, not failed", result is None, str(result))
 
-MAIN_GUARD = "if __name__ == '__main__':\n    main()\n"
-
 # --- review round 2: constructed apps another module imports stay entry points ------------------------------
 
 root = TMP / "dashindex"
@@ -400,7 +402,16 @@ check(
 root = TMP / "apimain"
 write(root, "api.py", "from fastapi import FastAPI\napi = FastAPI()\n\n@api.get('/health')\ndef health():\n    pass\n")
 write(root, "main.py", "import uvicorn\nfrom api import api\n\nif __name__ == '__main__':\n    uvicorn.run(api)\n")
-svc = {e.id: e for e in vs.scan(root)}.get("service-api")
+write(root, "board.py", "from dash import Dash\napp = Dash(__name__)\n")
+write(root, "export.py", "from board import app\n\ndef main():\n    print(app.layout)\n\n" + MAIN_GUARD)
+found = {e.id: e for e in vs.scan(root)}
+svc = found.get("service-api")
+exported = found.get("dashboard-board")
+check(
+    "a script that only borrows a Dash app is not its launcher",
+    bool(exported) and exported.launch == "python -m board",
+    str(exported and exported.launch),
+)
 check(
     "a FastAPI app main.py imports is still a service with its routes",
     bool(svc) and "route GET /health" in svc.surface,
@@ -410,6 +421,13 @@ check(
 root = TMP / "stguard"
 write(root, "board.py", "import streamlit as st\n\ndef main():\n    st.button('Go')\n\n" + MAIN_GUARD)
 st_board = {e.id: e for e in vs.scan(root)}.get("dashboard-board")
+write(root, "report.py", "import streamlit as st\n\ndef main():\n    st.title('Report')\n\n" + MAIN_GUARD)
+report = {e.id: e for e in vs.scan(root)}.get("dashboard-report")
+check(
+    "a display-only Streamlit app with a main guard runs under streamlit run",
+    bool(report) and report.launch.startswith("streamlit run report.py"),
+    str(report and report.launch),
+)
 check(
     "a Streamlit app with a main guard around its widgets runs under streamlit run",
     bool(st_board) and st_board.launch.startswith("streamlit run board.py"),

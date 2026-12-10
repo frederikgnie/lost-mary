@@ -146,6 +146,7 @@ class FileFacts:
     cli_framework: str = ""
     has_main: bool = False
     servable: bool = False
+    runs_app: bool = False  # calls `.run()` / `.run_server()` on something
     ports: list[int] = field(default_factory=list)
     constants: dict[str, int] = field(default_factory=dict)  # module-level `NAME = <int>`, for ports
     port_default: int | None = None  # `add_argument("--port", default=...)`
@@ -327,6 +328,7 @@ def _read_call(node: ast.Call, facts: FileFacts) -> None:
     elif attr == "servable" or (attr == "serve" and full.startswith(("pn.", "panel."))):
         facts.servable = True
     if attr in {"run", "run_server", "launch", "serve"}:
+        facts.runs_app = facts.runs_app or attr in {"run", "run_server"}
         given = next((k.value for k in node.keywords if k.arg in {"port", "server_port"}), None)
         port = _port_value(given, facts)
         if port is not None:
@@ -563,12 +565,11 @@ def scan(root: Path) -> list[Entry]:
     for facts, framework in dashboards:
         port = facts.ports[0] if facts.ports else DEFAULT_PORTS[framework]
         # Streamlit runs a script as __main__, so a main guard around st.* calls is no launcher of its own; only
-        # a file that starts the server itself (streamlit.web) or draws nothing runs as a module.
-        own_launcher = facts.has_main and (
-            framework != "streamlit" or _imports(facts, "streamlit.web") or not (facts.widgets or facts.callbacks)
-        )
-        # `app = Dash()` in app.py, run by `index.py` under its main guard: launch the runner.
-        runners = sorted(r for r in imported_by.get(facts.rel, set()) if by_rel[r].has_main)
+        # a file that starts the server itself (it imports streamlit.web: `cli.main`, `bootstrap.run`) is.
+        own_launcher = facts.has_main and (framework != "streamlit" or _imports(facts, "streamlit.web"))
+        # `app = Dash()` in app.py, run by `index.py` under its main guard: launch the runner - one that calls
+        # `.run()`, not an export script that only borrows the app.
+        runners = sorted(r for r in imported_by.get(facts.rel, set()) if by_rel[r].has_main and by_rel[r].runs_app)
         if framework == "streamlit" and not own_launcher:
             launch = f"{runner}streamlit run {facts.rel} --server.port {port} --server.headless true"
         elif framework == "panel" and not facts.has_main:
