@@ -460,6 +460,12 @@ counting the records a session leaves open and what the hook would tell. Re-run
 it after changing what is recorded or told; its first run (2026-12-10) showed
 that telling every later session about every open record would reach 260 of
 338 session starts, and set the rule to DEAD / ENDED tasks, once in all (4).
+`python scripts/replay-verdicts.py [--baseline REF]` does the same for the
+verdict rules: every recorded subagent report with a `VERDICT:` line judged by
+`decide_verdict` here and at the baseline, each changed verdict printed with
+its reason. Its first run (2026-12-10, 146 reports) is why the graded levels
+landed without new bounces: one proposed rule had nothing to judge, the other
+added one bounce, a false one.
 
 **Where the tokens go.** `python scripts/usage.py --since 2026-09-15` sums the
 per-message `usage` every transcript under `~/.claude/projects` carries, by
