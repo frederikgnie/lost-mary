@@ -597,6 +597,7 @@ root = TMP / "nspkg"
 sentinel = TMP / "ns-init-ran"
 write(root, "src/nsx/inner/__init__.py", f"open({str(sentinel)!r}, 'w').close()\n")
 write(root, "src/nsx/inner/mod.py", "V = 1\n")
+write(root, "src/nsa/nsb/mod.py", "V = 1\n")  # a namespace inside a namespace: no __init__.py at either level
 old = os.environ.get("PYTHONPATH")
 os.environ["PYTHONPATH"] = str(root / "src")
 try:
@@ -610,11 +611,42 @@ try:
         bool(result) and result[0] == "OK" and not sentinel.exists(),
         f"{result} sentinel={sentinel.exists()}",
     )
+    result = vs.install_check(
+        root, Path(sys.executable), {"id": "y", "kind": "cli", "module": "nsa.nsb.mod", "source": "src/nsa/nsb/mod.py"}
+    )
+    check(
+        "install: a module in a namespace inside a namespace is found", bool(result) and result[0] == "OK", str(result)
+    )
 finally:
     if old is None:
         os.environ.pop("PYTHONPATH", None)
     else:
         os.environ["PYTHONPATH"] = old
+
+root = TMP / "forcekeep"
+write(root, "services/ops/main.py", SVC)
+code, out = run(vs.scaffold, root, "fk", False)
+skill = root / ".claude/skills/verify-fk"
+feat = skill / vs.FEATURES / "service-main.md"
+feat.write_text(feat.read_text(encoding="utf-8").replace("TODO", "DRIVEN-BY-HAND", 1), encoding="utf-8")
+write(root, "services/ops/main.py", SVC + "\n@app.get('/ready')\ndef ready():\n    pass\n")
+code, out = run(vs.scaffold, root, "fk", True)
+text = feat.read_text(encoding="utf-8")
+check(
+    "scaffold --force with intact markers: prose kept, detected block refreshed, drift TODO for the new route",
+    "DRIVEN-BY-HAND" in text and "/ready" in text and "TODO" in text,
+    text[:600],
+)
+(skill / vs.MANIFEST).write_text('{"entries": [{"no-id": 1}]}', encoding="utf-8")
+code, out = run(vs.scaffold, root, "fk", True)
+check("scaffold --force over a damaged manifest still rebuilds the map", code == 0, out)
+
+twins = [
+    vs.Entry(id=i, kind="service", name="app", source="svc/main.py", launch="x", detected_by="t")
+    for i in ("service-main-svc", "service-main-svc-2")
+]
+old_map = {"service-main": {"source": "svc/main.py", "kind": "service", "name": "app"}}
+check("refresh: an old id two new entries both match is left alone", vs._renames(old_map, twins) == {}, "")
 
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{len(failures)} failure(s)" if failures else "\nall passed")

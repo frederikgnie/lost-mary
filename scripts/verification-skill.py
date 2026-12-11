@@ -885,7 +885,11 @@ def scaffold(root: Path, name: str, force: bool, dest: Path | None = None) -> in
         return 2
     entries = scan(root)
     old_manifest = load_manifest(skill_dir) if (skill_dir / MANIFEST).is_file() else None
-    old_entries = {e["id"]: e for e in old_manifest["entries"]} if old_manifest else {}
+    old_entries = {
+        e["id"]: e
+        for e in (old_manifest or {}).get("entries", [])
+        if isinstance(e, dict) and isinstance(e.get("id"), str)
+    }
     write_text(skill_dir / "SKILL.md", skill_md(name, entries))
     write_text(skill_dir / FEATURES / "README.md", readme(entries))
     kept: list[str] = []
@@ -1133,7 +1137,7 @@ def drift_todos(old: dict[str, Any], entry: Entry) -> list[str]:
 
 def _renames(old_entries: dict[str, dict[str, Any]], entries: list[Entry]) -> dict[str, str]:
     """new id -> old id, for an entry the map knew under another id (a clash qualified it): same source, kind
-    and name, and the old id is gone from the scan. Ambiguous matches are left alone."""
+    and name, and the old id is gone from the scan. A match ambiguous on either side is left alone."""
     current = {e.id for e in entries}
     renamed: dict[str, str] = {}
     for entry in entries:
@@ -1147,9 +1151,10 @@ def _renames(old_entries: dict[str, dict[str, Any]], entries: list[Entry]) -> di
             and old.get("kind") == entry.kind
             and old.get("name") == entry.name
         ]
-        if len(matches) == 1 and matches[0] not in renamed.values():
+        if len(matches) == 1:
             renamed[entry.id] = matches[0]
-    return renamed
+    claimed = list(renamed.values())  # an old id two new entries both match is ambiguous on the new side too
+    return {new: old for new, old in renamed.items() if claimed.count(old) == 1}
 
 
 def refresh(root: Path, skill_dir: Path) -> int:
@@ -1215,7 +1220,7 @@ def refresh(root: Path, skill_dir: Path) -> int:
     for was, now in moves:
         was.unlink()
         print(f"renamed {was.name} -> {now.name} (an id clash qualified it; its prose moved with it)")
-    for gone in sorted(recorded - {e.id for e in entries} - set(renamed.values())):
+    for gone in sorted(recorded - {e.id for e in entries} - {was.stem for was, _ in moves}):
         print(f"gone    {gone}.md - the entry point is no longer in the code: remove the file (git rm)")
     write_text(skill_dir / MANIFEST, json.dumps(manifest_for(root, name, entries), indent=2) + "\n")
     print(f"manifest rewritten: {len(entries)} entry points; run `verify.py doctor` next")
