@@ -1037,6 +1037,12 @@ for path, want in [
     ("/home/u/temp/proj/x/scratchpad/tool.py", ["/home/u/temp/proj/x/scratchpad/tool.py"]),
     ("C:\\Users\\me\\AppData\\Local\\Temp\\claude\\C--repo-x\\f0b9\\scratchpad\\brief.md", []),
     ("C:\\repo\\proj\\src\\x.py", ["C:\\repo\\proj\\src\\x.py"]),
+    # Claude Code's memory folder: a frontmatter note no check covers (2026-12-11) - markdown, that layout only
+    ("C:\\Users\\me\\.claude\\projects\\C--repo-x\\memory\\feedback-x.md", []),
+    ("/home/u/.claude/projects/-home-u-x/memory/MEMORY.md", []),
+    ("/home/u/.claude/projects/-home-u-x/memory/tool.py", ["/home/u/.claude/projects/-home-u-x/memory/tool.py"]),
+    ("C:\\repo\\proj\\memory\\notes.py", ["C:\\repo\\proj\\memory\\notes.py"]),
+    ("/home/u/.claude/agents/review.md", ["/home/u/.claude/agents/review.md"]),
 ]:
     expect_true(f"needs_validation({path!r}) == {want}", ce.needs_validation([path]) == want, path)
 refused_uid, ok_uid = "toolu_refused01", "toolu_written01"
