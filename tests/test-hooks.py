@@ -3113,6 +3113,15 @@ UNBACKED = [
     "BLOCKED: the ENTSO-E download needs your approval, all 40 zones or DE-LU only?",
     "BLOCKED: tightening the stop loss across the bidding processes needs your approval.",
     "BLOCKED: your go-ahead to publish the day-ahead forecast.",
+    # review round 6: the action as the object of a decision, a menu before "needs", ledger posting, stop losses
+    "BLOCKED: the zone list for the ENTSO-E download needs your approval.",
+    "BLOCKED: the ENTSO-E download's zone list needs your approval.",
+    "BLOCKED: downloading all 40 zones or just DE-LU needs your OK.",
+    "BLOCKED: choosing between the two price downloads needs your approval.",
+    "BLOCKED: tightening the stop losses across the bidding processes needs your approval.",
+    "BLOCKED: the EUR 28k correction posted to the ledger needs your approval.",
+    "BLOCKED: posting it to the books needs your approval.",
+    "BLOCKED: I'll stop after the nomination processes finish, and rerunning needs your go-ahead.",
     # money and purchases are not backed: rates, caps and contracts read as spend in this user's markets
     "BLOCKED: your yes on roughly $2-5 for those two cases, or none.",
     # final review of PR #56: two-digit rates, a market contract, an OK on a decision
