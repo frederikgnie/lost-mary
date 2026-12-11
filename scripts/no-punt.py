@@ -247,18 +247,21 @@ HELD_THING = (
 # Actions Claude's own safety rules reserve for the user's explicit OK in chat: a download, a message sent or posted
 # as the user, stopping a process. Read off real BLOCKED: closes no-punt bounced (2026-12-08..11).
 PERMISSION_ACTION = (
-    r"(?:download(?:s|ing)?\b|send(?:ing)?\s+(?:an?\s+|the\s+)?(?:e-?mail|message|invite)\w*|publish\w*"
+    r"(?:download(?:s|ing)?\b|send(?:ing)?\s+(?:an?\s+|the\s+)?(?:e-?mail|message|invite)\w*|publish\w*\s+(?:it\s+|them\s+)?(?:as\s+you|on\s+your\s+behalf|to\s+(?:pypi|npm|github|slack|teams))"
     # "posts as you", "posting it to Slack" - never the prefix of post-merge, post-processing or postgres
     r"|post(?:s|ed|ing)?\b(?!-)\s+(?:(?:it|them|this|that)\s+)?(?:as\s+you|on\s+your\s+behalf|to\s+(?:slack|teams|github|the\s+\w+))"
     # "stopping record chunk pid 22348", "killing pids 5172 and 16496", "stopping ... helper processes" - never "I
     # stopped after two runs", "stop here", a stop-loss, a kill switch or "the nomination process" (review of PR #56)
-    r"|\b(?:stop(?:ping)?|kill(?:ing)?)\b(?!-|\s+(?:here|switch\w*)\b)[^.;:\n]{0,40}?\b(?:processes|process\s+ids?|pids?)\b)"
+    r"|\b(?:stop(?:ping)?|kill(?:ing)?)\b(?!-|\s+(?:here|switch\w*|loss|orders?)\b)[^.;:\n]{0,40}?\b(?:processes|process\s+ids?|pids?)\b)"
 )
 # The OK, ending its clause: "needs your explicit OK in chat", "needs your yes.", "needs your yes, because ..." -
 # never an OK that opens a decision, "needs your approval on the zone list" (review of PR #56: listing what may
 # follow the OK closes the decision class; listing what may not had to grow every round).
 EXPLICIT_OK = r"(?:your\s+(?:explicit\s+)?|explicit\s+)(?:ok|okay|yes|approval|permission|go-?ahead|consent)"
-OK_ENDS = r"(?=\s*(?:[.;,)!]|$)|\s+in\s+chat\b)"
+OK_ENDS = r"(?=\s*(?:[.;)!]|$)|,\s+(?:because|since|which|as)\b|\s+in\s+chat\b)"
+# ... and with the action after the OK, no alternative after it: "your OK to download all 40 zones, or just DE-LU?"
+# is a scope menu (review of PR #56)
+NO_MENU = r"(?![^.;:\n?]*(?:\bor\b|\?))"
 NEEDS = r"(?:needs?|requires?|would\s+need|means)"
 USER_HELD = re.compile(
     r"\b(?:credentials?|passwords?|passphrases?|secrets?|tokens?|api[ -]?keys?|ssh[ -]?keys?|log(?:ged)?[ -]?in"
@@ -282,10 +285,12 @@ USER_HELD = re.compile(
     + EXPLICIT_OK
     + r"\s+to\s+"
     + PERMISSION_ACTION
+    + NO_MENU
     + r"|\b"
     + EXPLICIT_OK
     + r",?\s+because\s+(?:it\s+|that\s+|this\s+)?"
-    + PERMISSION_ACTION,
+    + PERMISSION_ACTION
+    + NO_MENU,
     re.IGNORECASE,
 )
 # A thing only the user holds, named as theirs: "the time from the letter, which only you have", "Only you have

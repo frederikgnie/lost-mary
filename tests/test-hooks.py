@@ -3109,6 +3109,10 @@ UNBACKED = [
     "BLOCKED: I'll stop here; rerunning the nomination process needs your go-ahead.",
     "BLOCKED: tightening the stop-loss in the bidding process needs your approval.",
     "BLOCKED: your OK on (1) downloading all 40 zones or (2) DE-LU only.",
+    "BLOCKED: your OK to download all 40 zones, or just DE-LU?",
+    "BLOCKED: the ENTSO-E download needs your approval, all 40 zones or DE-LU only?",
+    "BLOCKED: tightening the stop loss across the bidding processes needs your approval.",
+    "BLOCKED: your go-ahead to publish the day-ahead forecast.",
     # money and purchases are not backed: rates, caps and contracts read as spend in this user's markets
     "BLOCKED: your yes on roughly $2-5 for those two cases, or none.",
     # final review of PR #56: two-digit rates, a market contract, an OK on a decision
