@@ -244,32 +244,22 @@ HELD_THING = (
     r"|times?|addresses?|ids?|cut[- ]?offs?|deadlines?|windows?|cop(?:y|ies)|lists?|names?|usernames?|codes?"
     r"|routes?|vpns?|hosts?|urls?|links?|paths?|data)"
 )
+# Actions Claude's own safety rules reserve for the user's explicit OK in chat: a download, a message sent or posted
+# as the user, stopping a process. Read off real BLOCKED: closes no-punt bounced (2026-12-08..11).
 PERMISSION_ACTION = (
     r"(?:download(?:s|ing)?\b|send(?:ing)?\s+(?:an?\s+|the\s+)?(?:e-?mail|message|invite)\w*|publish\w*"
     # "posts as you", "posting it to Slack" - never the prefix of post-merge, post-processing or postgres
     r"|post(?:s|ed|ing)?\b(?!-)\s+(?:(?:it|them|this|that)\s+)?(?:as\s+you|on\s+your\s+behalf|to\s+(?:slack|teams|github|the\s+\w+))"
-    # stopping a process: "stopping record chunk pid 22348", "killing pids 5172 and 16496", "stopping ... helper
-    # processes" - never "I stopped after two runs" or "stop processing", which are no process (review of PR #56)
-    # a purchase of something the user pays for - "buying one month of Open-Meteo history" - never market trading:
-    # "keeps buying 10 MW", "buying the Q1 base contract" (review of PR #56)
-    r"|(?:purchas(?:e|es|ing)|buy(?:ing)?)\s+(?:a|an|one|another)\s+(?:[\w-]+\s+){0,2}?(?:months?|years?|licen[cs]es?"
-    r"|subscriptions?|plans?|credits?|seats?|tiers?|datasets?)\b|\b(?:stop(?:ping)?|kill(?:ing)?)\b[^.\n]{0,60}?\b(?:process(?:es)?|process\s+ids?|pids?)\b)"
+    # "stopping record chunk pid 22348", "killing pids 5172 and 16496", "stopping ... helper processes" - never "I
+    # stopped after two runs", "stop here", a stop-loss, a kill switch or "the nomination process" (review of PR #56)
+    r"|\b(?:stop(?:ping)?|kill(?:ing)?)\b(?!-|\s+(?:here|switch\w*)\b)[^.;:\n]{0,40}?\b(?:processes|process\s+ids?|pids?)\b)"
 )
-# an amount of money, not a rate ("EUR 50/MWh", "\N{EURO SIGN}4,000/MWh" are prices in this user's power markets)
-AMOUNT = (
-    r"(?:(?:\$|\N{EURO SIGN}|\N{POUND SIGN})\s?\d++(?:[.,]\d+)*+[km]?+"
-    r"|\b\d++(?:[.,]\d+)*+\s?[km]?\s?(?:usd|eur|dkk|gbp)\b)"
-    r"(?!\s*(?:/|per\b)\s*(?:mwh|kwh|mw|kw|h|hr|hour|day)\b)"
-)
-# ... and the OK for an action, not a decision: "your approval on which bidding zones" is a choice handed back
-EXPLICIT_OK = (
-    r"(?:your\s+(?:explicit\s+)?|explicit\s+)(?:ok|okay|yes|approval|permission|go-?ahead|consent)"
-    r"(?!\s+(?:on|for|about|as\s+to)\s+(?:which|whether|what|how|where|who))"
-)
-# The OK has to be the OK for the action: "downloading a file needs your explicit OK", "your OK to download
-# py-spy", "needs your explicit yes, because it posts as you" - not "the price download fails ...; your approval on
-# whether to drop that day" (review of PR #56: a data decision beside the noun). No full stop or semicolon between.
-NEEDS = r"(?:needs?|requires?|would\s+need|means|need\s+to\s+have)"
+# The OK, ending its clause: "needs your explicit OK in chat", "needs your yes.", "needs your yes, because ..." -
+# never an OK that opens a decision, "needs your approval on the zone list" (review of PR #56: listing what may
+# follow the OK closes the decision class; listing what may not had to grow every round).
+EXPLICIT_OK = r"(?:your\s+(?:explicit\s+)?|explicit\s+)(?:ok|okay|yes|approval|permission|go-?ahead|consent)"
+OK_ENDS = r"(?=\s*(?:[.;,)!]|$)|\s+in\s+chat\b)"
+NEEDS = r"(?:needs?|requires?|would\s+need|means)"
 USER_HELD = re.compile(
     r"\b(?:credentials?|passwords?|passphrases?|secrets?|tokens?|api[ -]?keys?|ssh[ -]?keys?|log(?:ged)?[ -]?in"
     r"|login|sign(?:ed)?[ -]?in|sso|mfa|2fa|consent|elevat\w*|uac|administrator|admin\s+(?:rights|prompt|shell|console)"
@@ -279,29 +269,23 @@ USER_HELD = re.compile(
     r"|" + PROD_WRITE + r"\b[^.\n]{0,40}\b(?:production|prod|live)"
     r"|(?:production|prod|live)\b[^.\n]{0,40}\b(?:" + PROD_WRITE[3:-1] + r"|roles?|sites?|databases?|db|trading)"
     r"|customer[- ]facing)\b"
-    # Actions Claude's own safety rules reserve for the user's explicit OK in chat - a download, a message sent or
-    # posted, a purchase, stopping a process this session did not start - named beside that OK, and an amount of
-    # money. Read off real BLOCKED: closes no-punt bounced (2026-12-08..11): "downloading a file needs your explicit
-    # OK in chat", "stopping the orphaned test runs needs your yes, because I didn't start them", "your yes on
-    # roughly $2-5". The OK has to be named: "the download keeps timing out" backs nothing.
+    # an action the safety rules leave to the user, with the user's OK for it: "downloading a file needs your
+    # explicit OK in chat", "your OK to download py-spy", "needs your explicit yes, because it posts as you"
     r"|\b"
     + PERMISSION_ACTION
-    + r"[^.;\n]{0,80}?\b"
+    + r"[^.;:\n]{0,80}?\b"
     + NEEDS
     + r"\s+(?:\w+\s+){0,2}?"
     + EXPLICIT_OK
-    + r"\b|\b"
+    + OK_ENDS
+    + r"|\b"
     + EXPLICIT_OK
-    + r"(?:\s+or\s+no)?[\s,]+(?:(?:to|on|for)\s+(?:\(\d\)\s+)?|[^.;\n]{0,40}?\bbecause\s+(?:it\s+|that\s+|this\s+)?)"
+    + r"\s+to\s+"
     + PERMISSION_ACTION
-    # money, only as the user's spend: "costs about $58 more, which only you can approve", "your yes on roughly
-    # $2-5". An amount beside "cost", "buy" or "your approval" alone is this user's market data - "imbalance cost of
-    # EUR 12,400", "buying 10 MW at EUR 48", "the bid cap - EUR 4,000 - needs your approval" (review of PR #56)
-    + r"|\byour\s+(?:ok|okay|yes)\s+on\s+(?:roughly\s+|about\s+|~)?"
-    + AMOUNT
-    + r"|\bcosts?\s+(?:about\s+|roughly\s+|~)?"
-    + AMOUNT
-    + r"[^.;\n]{0,40}?\bonly\s+you\s+can\s+approve\b",
+    + r"|\b"
+    + EXPLICIT_OK
+    + r",?\s+because\s+(?:it\s+|that\s+|this\s+)?"
+    + PERMISSION_ACTION,
     re.IGNORECASE,
 )
 # A thing only the user holds, named as theirs: "the time from the letter, which only you have", "Only you have

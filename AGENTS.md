@@ -452,7 +452,11 @@ back a close - an action the user's own prompt withheld ("don't push until I've
 looked") - and dropped it after four review rounds: a hold backs the whole
 `BLOCKED:` paragraph, so the rest of the message (a leftover list, a reworded
 menu) went through unchecked for the rest of the session. The replay cannot see
-that: it judges the paragraph alone.
+that: it judges the paragraph alone. Money and purchases were dropped too: in this
+user's markets "EUR 45 or 50/MWh", "buying a year-ahead contract" read as spend
+however the shape was cut. What landed backs a download, a message sent as the
+user, or stopping a process, with an OK that ends its clause - listing what may
+follow the OK, not what may not, is what stopped the rounds.
 `python scripts/replay-evidence.py [--baseline REF] [--extra GLOB]` does the
 same for check-evidence's message rules: every recorded check-evidence
 bounce, its reply judged by this checkout and the baseline on the "ran no

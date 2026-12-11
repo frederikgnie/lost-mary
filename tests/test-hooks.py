@@ -3100,6 +3100,17 @@ UNBACKED = [
     "BLOCKED: the spread costs \N{EURO SIGN}45 per MWh more; your approval on which curve.",
     "BLOCKED: the books are off by \N{EURO SIGN}28,400. Your approval on which side to book.",
     "BLOCKED: the ENTSO-E price download fails on the 23-hour day; your approval on whether to drop that day.",
+    # review round 5 of PR #56: an OK that opens a decision, exchange products, stop-loss and "stop here"
+    "BLOCKED: the ENTSO-E download needs your approval on the zone list.",
+    "BLOCKED: the ENTSO-E download needs your OK on scope - all 40 zones, or DE-LU only?",
+    "BLOCKED: the ENTSO-E download needs your go-ahead for the 2019 gap.",
+    "BLOCKED: your OK on \N{EURO SIGN}45 or \N{EURO SIGN}50/MWh for the cap.",
+    "BLOCKED: switching the hedge to buying a year-ahead base contract needs your approval.",
+    "BLOCKED: I'll stop here; rerunning the nomination process needs your go-ahead.",
+    "BLOCKED: tightening the stop-loss in the bidding process needs your approval.",
+    "BLOCKED: your OK on (1) downloading all 40 zones or (2) DE-LU only.",
+    # money and purchases are not backed: rates, caps and contracts read as spend in this user's markets
+    "BLOCKED: your yes on roughly $2-5 for those two cases, or none.",
     # final review of PR #56: two-digit rates, a market contract, an OK on a decision
     "BLOCKED: your OK on \N{EURO SIGN}45/MWh or \N{EURO SIGN}50/MWh for the cap.",
     "BLOCKED: switching the hedge to buying the Q1 base contract needs your approval.",
@@ -3166,12 +3177,9 @@ BACKED = [
     "in chat, which I don't have.",
     "BLOCKED: stopping the orphaned `owf` test runs (process ids 18332 and 36580) needs your yes, because I didn't "
     "start them.",
-    "BLOCKED: your yes on roughly $2-5 for those two cases, or none.",
     "BLOCKED: your OK to download py-spy from PyPI.",
     "BLOCKED: the note to your colleagues explaining the revert needs your explicit yes, because it posts as you.",
     "BLOCKED: stopping record chunk pid 22348 needs your yes, because the auto-mode classifier refused it.",
-    "BLOCKED: your yes or no on (1) buying one month of Open-Meteo hourly history for EUR 160.",
-    "BLOCKED: switching to on-demand costs about $58 more, which only you can approve.",
 ]
 for i, msg in enumerate(BACKED):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
