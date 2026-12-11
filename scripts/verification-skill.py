@@ -884,13 +884,23 @@ def scaffold(root: Path, name: str, force: bool, dest: Path | None = None) -> in
         print(f"scaffold: {skill_dir} exists; use `verify.py refresh` to update it, or --force", file=sys.stderr)
         return 2
     entries = scan(root)
+    old_manifest = load_manifest(skill_dir) if (skill_dir / MANIFEST).is_file() else None
+    old_entries = {e["id"]: e for e in old_manifest["entries"]} if old_manifest else {}
     write_text(skill_dir / "SKILL.md", skill_md(name, entries))
     write_text(skill_dir / FEATURES / "README.md", readme(entries))
     kept: list[str] = []
     for entry in entries:
         feature = skill_dir / FEATURES / f"{entry.id}.md"
-        if feature.is_file():  # --force rebuilds the map, never a feature file someone filled in
-            kept.append(feature.name)
+        if feature.is_file():  # --force rebuilds the map, never the prose someone wrote in a feature file
+            text = feature.read_text(encoding="utf-8")
+            updated = _replace_block(text, DETECTED_BEGIN, DETECTED_END, detected_block(entry))
+            if updated is not None:
+                todos = drift_todos(old_entries.get(entry.id, {}), entry)
+                if todos:
+                    at = updated.index(DETECTED_END) + len(DETECTED_END)
+                    updated = updated[:at] + "\n\n" + "\n".join(todos) + updated[at:]
+                write_text(feature, updated)
+            kept.append(feature.name if updated is not None else f"{feature.name} (markers broken, left as is)")
             continue
         write_text(feature, feature_file(entry))
     write_text(skill_dir / MANIFEST, json.dumps(manifest_for(root, name, entries), indent=2) + "\n")
@@ -898,7 +908,7 @@ def scaffold(root: Path, name: str, force: bool, dest: Path | None = None) -> in
     if not (target.is_file() and target.resolve() == Path(__file__).resolve()):  # run as the project's own copy
         shutil.copyfile(Path(__file__).resolve(), target)
     if kept:
-        print(f"kept {len(kept)} existing feature file(s): {', '.join(kept)} - `verify.py doctor` checks them")
+        print(f"kept {len(kept)} existing feature file(s), detected blocks refreshed: {', '.join(kept)}")
     print(f"wrote {skill_dir.as_posix()}/ - {len(entries)} entry points:")
     for entry in entries:
         print(f"  {entry.id:<28} {entry.kind:<10} {entry.launch}")
@@ -952,6 +962,7 @@ def port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool:
 # one level at a time over sys.meta_path asks each finder (editable-install finders included) for the spec
 # alone. Run with -B, so not even a __pycache__ lands in the project.
 PROBE = """import sys
+import types
 path = None
 spec = None
 parts = sys.argv[1].split(".")
@@ -971,6 +982,10 @@ for i in range(len(parts)):
     if spec is None:
         break
     path = spec.submodule_search_locations
+    if path is not None and name not in sys.modules:  # a bare stub: a namespace child reads its parent here
+        stub = types.ModuleType(name)
+        stub.__path__ = list(path)
+        sys.modules[name] = stub
     if path is None and i < len(parts) - 1:
         spec = None
         break
@@ -1116,6 +1131,27 @@ def drift_todos(old: dict[str, Any], entry: Entry) -> list[str]:
     return todos
 
 
+def _renames(old_entries: dict[str, dict[str, Any]], entries: list[Entry]) -> dict[str, str]:
+    """new id -> old id, for an entry the map knew under another id (a clash qualified it): same source, kind
+    and name, and the old id is gone from the scan. Ambiguous matches are left alone."""
+    current = {e.id for e in entries}
+    renamed: dict[str, str] = {}
+    for entry in entries:
+        if entry.id in old_entries:
+            continue
+        matches = [
+            oid
+            for oid, old in old_entries.items()
+            if oid not in current
+            and old.get("source") == entry.source
+            and old.get("kind") == entry.kind
+            and old.get("name") == entry.name
+        ]
+        if len(matches) == 1 and matches[0] not in renamed.values():
+            renamed[entry.id] = matches[0]
+    return renamed
+
+
 def refresh(root: Path, skill_dir: Path) -> int:
     manifest = load_manifest(skill_dir)
     if manifest is None:
@@ -1128,16 +1164,27 @@ def refresh(root: Path, skill_dir: Path) -> int:
     # Every rewrite is planned first: one file with broken markers stops the whole refresh, nothing half-written.
     writes: list[tuple[Path, str, str]] = []
     broken: list[str] = []
+    renamed = _renames(old_entries, entries)
+    moves: list[tuple[Path, Path]] = []
     for entry in entries:
         path = features / f"{entry.id}.md"
-        if not path.is_file():
+        previous = old_entries.get(entry.id, {})
+        source_path = path
+        if not path.is_file() and entry.id in renamed and (features / f"{renamed[entry.id]}.md").is_file():
+            # A clash qualified this entry's id: its hand-written prose lives under the old id - move it.
+            source_path = features / f"{renamed[entry.id]}.md"
+            previous = old_entries[renamed[entry.id]]
+            moves.append((source_path, path))
+        if not source_path.is_file():
             writes.append((path, feature_file(entry), f"added   {path.name} - drive it and replace its TODO lines"))
             continue
-        text = _replace_block(path.read_text(encoding="utf-8"), DETECTED_BEGIN, DETECTED_END, detected_block(entry))
+        text = _replace_block(
+            source_path.read_text(encoding="utf-8"), DETECTED_BEGIN, DETECTED_END, detected_block(entry)
+        )
         if text is None:
-            broken.append(path.name)
+            broken.append(source_path.name)
             continue
-        todos = drift_todos(old_entries.get(entry.id, {}), entry)
+        todos = drift_todos(previous, entry)
         if todos:
             at = text.index(DETECTED_END) + len(DETECTED_END)
             text = text[:at] + "\n\n" + "\n".join(todos) + text[at:]
@@ -1165,7 +1212,10 @@ def refresh(root: Path, skill_dir: Path) -> int:
     for path, text, line in writes:
         write_text(path, text)
         print(line)
-    for gone in sorted(recorded - {e.id for e in entries}):
+    for was, now in moves:
+        was.unlink()
+        print(f"renamed {was.name} -> {now.name} (an id clash qualified it; its prose moved with it)")
+    for gone in sorted(recorded - {e.id for e in entries} - set(renamed.values())):
         print(f"gone    {gone}.md - the entry point is no longer in the code: remove the file (git rm)")
     write_text(skill_dir / MANIFEST, json.dumps(manifest_for(root, name, entries), indent=2) + "\n")
     print(f"manifest rewritten: {len(entries)} entry points; run `verify.py doctor` next")

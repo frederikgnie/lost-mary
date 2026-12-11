@@ -574,6 +574,48 @@ check(
     proc.stdout + proc.stderr,
 )
 
+root = TMP / "oneclash"
+write(root, "services/ops/main.py", SVC)
+code, out = run(vs.scaffold, root, "oc", False)
+skill = root / ".claude/skills/verify-oc"
+only = skill / vs.FEATURES / "service-main.md"
+only.write_text(only.read_text(encoding="utf-8").replace("TODO", "DRIVEN-BY-HAND", 1), encoding="utf-8")
+write(root, "services/pay/main.py", SVC)
+code, out = run(vs.refresh, root, skill)
+moved = skill / vs.FEATURES / "service-main-services-ops.md"
+check(
+    "refresh: the entry a new clash renamed keeps its prose under the new id, and is not called gone",
+    moved.is_file()
+    and "DRIVEN-BY-HAND" in moved.read_text(encoding="utf-8")
+    and not only.exists()
+    and "gone    service-main.md" not in out
+    and "renamed service-main.md -> service-main-services-ops.md" in out,
+    out,
+)
+
+root = TMP / "nspkg"
+sentinel = TMP / "ns-init-ran"
+write(root, "src/nsx/inner/__init__.py", f"open({str(sentinel)!r}, 'w').close()\n")
+write(root, "src/nsx/inner/mod.py", "V = 1\n")
+old = os.environ.get("PYTHONPATH")
+os.environ["PYTHONPATH"] = str(root / "src")
+try:
+    result = vs.install_check(
+        root,
+        Path(sys.executable),
+        {"id": "x", "kind": "cli", "module": "nsx.inner.mod", "source": "src/nsx/inner/mod.py"},
+    )
+    check(
+        "install: a module under a namespace package is found, still without running any __init__.py",
+        bool(result) and result[0] == "OK" and not sentinel.exists(),
+        f"{result} sentinel={sentinel.exists()}",
+    )
+finally:
+    if old is None:
+        os.environ.pop("PYTHONPATH", None)
+    else:
+        os.environ["PYTHONPATH"] = old
+
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{len(failures)} failure(s)" if failures else "\nall passed")
 sys.exit(1 if failures else 0)
