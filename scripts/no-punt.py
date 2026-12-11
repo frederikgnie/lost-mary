@@ -250,16 +250,19 @@ PERMISSION_ACTION = (
     r"|post(?:s|ed|ing)?\b(?!-)\s+(?:(?:it|them|this|that)\s+)?(?:as\s+you|on\s+your\s+behalf|to\s+(?:slack|teams|github|the\s+\w+))"
     # stopping a process: "stopping record chunk pid 22348", "killing pids 5172 and 16496", "stopping ... helper
     # processes" - never "I stopped after two runs" or "stop processing", which are no process (review of PR #56)
-    r"|purchas\w*|buy(?:ing)?|\b(?:stop(?:ping)?|kill(?:ing)?)\b[^.\n]{0,60}?\b(?:process(?:es)?|process\s+ids?|pids?)\b)"
+    r"|purchas(?:e|es|ing)\s+(?:a|an|one|the|another)\b|buy(?:ing)?\s+(?:a|an|one|the|another)\b|\b(?:stop(?:ping)?|kill(?:ing)?)\b[^.\n]{0,60}?\b(?:process(?:es)?|process\s+ids?|pids?)\b)"
 )
 # an amount of money, not a rate ("EUR 50/MWh", "\N{EURO SIGN}4,000/MWh" are prices in this user's power markets)
 AMOUNT = (
-    r"(?:(?:\$|\N{EURO SIGN}|\N{POUND SIGN})\s?\d[\d.,]*+[km]?+|\b\d[\d.,]*+\s?[km]?\s?(?:usd|eur|dkk|gbp)\b)"
-    r"(?!\s*/\s*(?:mwh|kwh|mw|kw|h|hr|hour|day)\b)"
+    r"(?:(?:\$|\N{EURO SIGN}|\N{POUND SIGN})\s?\d+(?:[.,]\d+)*+[km]?+"
+    r"|\b\d+(?:[.,]\d+)*+\s?[km]?\s?(?:usd|eur|dkk|gbp)\b)"
+    r"(?!\s*(?:/|per\b)\s*(?:mwh|kwh|mw|kw|h|hr|hour|day)\b)"
 )
-# a spending verb or the user's OK - not "more", "bill" or "price", which a reconciliation or a market uses
-SPEND = r"(?:costs?(?:\s+about)?|spend\w*|buy(?:ing)?|purchas\w*|your\s+(?:ok|okay|yes|approval)(?:\s+(?:on|for|to))?)"
 EXPLICIT_OK = r"(?:your\s+(?:explicit\s+)?|explicit\s+)(?:ok|okay|yes|approval|permission|go-?ahead|consent)"
+# The OK has to be the OK for the action: "downloading a file needs your explicit OK", "your OK to download
+# py-spy", "needs your explicit yes, because it posts as you" - not "the price download fails ...; your approval on
+# whether to drop that day" (review of PR #56: a data decision beside the noun). No full stop or semicolon between.
+NEEDS = r"(?:needs?|requires?|would\s+need|means|need\s+to\s+have)"
 USER_HELD = re.compile(
     r"\b(?:credentials?|passwords?|passphrases?|secrets?|tokens?|api[ -]?keys?|ssh[ -]?keys?|log(?:ged)?[ -]?in"
     r"|login|sign(?:ed)?[ -]?in|sso|mfa|2fa|consent|elevat\w*|uac|administrator|admin\s+(?:rights|prompt|shell|console)"
@@ -276,23 +279,22 @@ USER_HELD = re.compile(
     # roughly $2-5". The OK has to be named: "the download keeps timing out" backs nothing.
     r"|\b"
     + PERMISSION_ACTION
-    + r"\b[^.\n]{0,80}\b"
+    + r"[^.;\n]{0,80}?\b"
+    + NEEDS
+    + r"\s+(?:\w+\s+){0,2}?"
     + EXPLICIT_OK
-    + r"|\b"
+    + r"\b|\b"
     + EXPLICIT_OK
-    + r"\b[^.\n]{0,40}\b(?:to\s+)?"
+    + r"(?:\s+or\s+no)?[\s,]+(?:(?:to|on|for)\s+(?:\(\d\)\s+)?|[^.;\n]{0,40}?\bbecause\s+(?:it\s+|that\s+|this\s+)?)"
     + PERMISSION_ACTION
-    # an amount only as spend: "costs about $58 more", "buying ... for EUR 160", "your yes on roughly $2-5" - not
-    # "the remaining ~EUR 28k between your books", a figure in a reconciliation (replay of this change, 2026-12-11)
-    + r"|\b"
-    + SPEND
-    + r"\b[^.\n]{0,40}?"
+    # money, only as the user's spend: "costs about $58 more, which only you can approve", "your yes on roughly
+    # $2-5". An amount beside "cost", "buy" or "your approval" alone is this user's market data - "imbalance cost of
+    # EUR 12,400", "buying 10 MW at EUR 48", "the bid cap - EUR 4,000 - needs your approval" (review of PR #56)
+    + r"|\byour\s+(?:ok|okay|yes)\s+on\s+(?:roughly\s+|about\s+|~)?"
     + AMOUNT
-    + r"|"
+    + r"|\bcosts?\s+(?:about\s+|roughly\s+|~)?"
     + AMOUNT
-    + r"[^.\n]{0,40}?\b"
-    + SPEND
-    + r"\b",
+    + r"[^.;\n]{0,40}?\bonly\s+you\s+can\s+approve\b",
     re.IGNORECASE,
 )
 # A thing only the user holds, named as theirs: "the time from the letter, which only you have", "Only you have
@@ -394,15 +396,17 @@ WITHHOLDS = re.compile(
 )
 # "don't ask me before merging", "no need to wait for my go-ahead to merge": a grant, not a hold.
 INVERTED = re.compile(
-    r"\b(?:(?:don'?t|do\s+not|never|no|needn'?t)(?:\s+(?:need|have|bother|ever))?(?:\s+to)?|without\s+having\s+to)\s+$",
+    r"\b(?:(?:don'?t|do\s+not|never|no|needn'?t)(?:\s+(?:need|have|bother|ever|reason))?(?:\s+for\s+you)?(?:\s+to)?"
+    r"|without\s+having\s+to)\s+$|\bwhy\s+$",
     re.IGNORECASE,
 )
 # A later prompt that tells the session to go ahead releases the hold: "go ahead, merge #7", "you can merge all".
 GRANTS = re.compile(
-    r"\b(?:go\s+ahead(?:\s+and)?|you\s+(?:can|may)|please|feel\s+free\s+to|ok(?:ay)?|yes|now)[,:;]?\s+(?:\w+\s+){0,2}?"
+    r"\b(?:go\s+ahead(?:\s+and)?|you\s+(?:can|may)|please|feel\s+free\s+to|ok(?:ay)?|yes|now)[,:;]?\s+(?:just\s+)?"
     + WITHHELD_ACTION
     + FORMS
-    + r"|^\s*"
+    + r"(?!\s+conflicts?)"
+    + r"|^[ \t]*"
     + WITHHELD_ACTION
     + FORMS
     + r"\s+(?:it|them|all|#\d+|the\s+pr|pr\s*#?\d+)",
@@ -410,6 +414,7 @@ GRANTS = re.compile(
 )
 NOT_THE_USER = (
     "<agent-message",
+    "<teammate-message",
     "<bash-stdout",
     "<local-command-stdout",
     "<task-notification",
@@ -452,14 +457,15 @@ def granted_in(record: dict[str, Any]) -> set[str]:
     return {
         next(g for g in m.groups() if g).lower()
         for m in GRANTS.finditer(text)
-        if any(m.groups()) and not negated.search(m.group(0))
+        if any(m.groups()) and not negated.search(text[max(0, m.start() - 25) : m.end()])
     }
 
 
 # The user's say-so, as theirs: "your go-ahead", "the user's OK", "your review" - a bare "ok" or "review" is not.
 SAY_SO = (
     r"(?:(?:your|the\s+user'?s)\s+(?:explicit\s+)?(?:go-?ahead|go|ok|okay|yes|approval|say-?so|sign-?off"
-    r"|permission|consent|review)|(?:you|the\s+user)\s+(?:approve|say\s+so|confirm))\b"
+    r"|permission|consent|review)|(?:you|the\s+user)\s+(?:approve|say\s+so|confirm)|as\s+you\s+asked"
+    r"|per\s+your\s+instructions?)\b"
 )
 
 
@@ -1302,7 +1308,7 @@ def completion_gap(payload: dict[str, Any], turn: Turn) -> HandBack | None:
     return None
 
 
-def bounce_text(found: HandBack, subagent: bool, turn: Turn) -> str:
+def bounce_text(found: HandBack, subagent: bool, turn: Turn, message: str = "") -> str:
     if subagent:
         return f"{SUBAGENT_HEADER}\n{SUBAGENT_BODY.format(phrase=found.phrase)}"
     if found.kind == "parked":
@@ -1317,6 +1323,12 @@ def bounce_text(found: HandBack, subagent: bool, turn: Turn) -> str:
     else:
         body = {"remaining": REMAINING_BODY, "unclosed": UNCLOSED_BODY}.get(found.kind, GO_AHEAD_BODY)
         lines = [OPEN_HEADER, body.format(phrase=found.phrase)]
+    held = sorted(turn.withheld)
+    if held and re.search(r"\b(?:" + "|".join(held) + r")" + FORMS, found.phrase + " " + message, re.IGNORECASE):
+        lines.append(
+            "The user's own prompt withheld this action until they say so: do not take it. Close on one line "
+            "`BLOCKED: <the action> waits for your go-ahead`, naming their go-ahead; that stop is allowed."
+        )
     if turn.merge_unreviewed and found.kind in ("assigned", "blocked"):
         lines.append(MERGE_REMEDY)
     if turn.lost_mary and found.kind not in ("unclosed", "assigned", "blocked", "unproven"):
@@ -1376,7 +1388,7 @@ def main() -> int:
     if turn.bounces >= TURN_CAP:
         notice(f"{turn.bounces} bounces in this turn - allowing")
         return 0
-    print(bounce_text(found, subagent, turn), file=sys.stderr)
+    print(bounce_text(found, subagent, turn, message), file=sys.stderr)
     return 2
 
 

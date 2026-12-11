@@ -451,7 +451,7 @@ withheld ("do not merge without my go-ahead") is judged as the live hook judges 
 the hold released by a later go-ahead or `/clear`; it prints the prompt behind each
 hold, and leaves subagent transcripts out (no-punt does not judge a subagent's stop),
 so counts from before 2026-12-11 are not comparable. The reading at PR #56's head
-(4,359 closes): 21 newly backed - spend, downloads, stopping processes, messages sent
+(4,363 closes): 18 newly backed - spend, downloads, stopping processes, messages sent
 as the user, one merge a session's brief withheld - and none newly bounced, after
 two review rounds had found grants read as holds, rates read as spend, narrative
 "stopped" read as killing a process, and an excused go-ahead wait that let the rest

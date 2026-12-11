@@ -94,7 +94,11 @@ def closes(projects: Path, extra: list[str], reader: ModuleType | None = None) -
     Subagent transcripts are left out: no-punt does not judge a subagent's stop, and their first prompt is the
     lead's brief, not the user's words."""
     seen: dict[Close, dict[str, str]] = {}
-    paths = [p for p in sorted(projects.rglob("*.jsonl")) if "subagents" not in p.parts]
+    paths = [  # as friction: subagent and workflow transcripts hold no session's own stop
+        p
+        for p in sorted(projects.rglob("*.jsonl"))
+        if not any(part == "subagents" or part.startswith("wf_") for part in p.parts)
+    ]
     for pattern in extra:
         paths += sorted(Path(p) for p in glob.glob(pattern, recursive=True))
     for path in paths:

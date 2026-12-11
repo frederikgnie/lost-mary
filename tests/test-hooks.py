@@ -3093,6 +3093,13 @@ UNBACKED = [
     "BLOCKED: I stopped after two runs; a third needs your go-ahead.",
     "BLOCKED: I'll stop the remaining tasks here; continuing needs your go-ahead.",
     "BLOCKED: the downloaded prices disagree with the exchange's; your approval on which source.",
+    # review round 3 of PR #56: this user's market vocabulary is no spend, no download, no purchase
+    "BLOCKED: the strategy keeps buying 10 MW at \N{EURO SIGN}48 above the \N{EURO SIGN}45 cap; which cap is right?",
+    "BLOCKED: the buy threshold needs your approval.",
+    "BLOCKED: the bid cap - \N{EURO SIGN}4,000 or \N{EURO SIGN}3,000 - needs your approval.",
+    "BLOCKED: the spread costs \N{EURO SIGN}45 per MWh more; your approval on which curve.",
+    "BLOCKED: the books are off by \N{EURO SIGN}28,400. Your approval on which side to book.",
+    "BLOCKED: the ENTSO-E price download fails on the 23-hour day; your approval on whether to drop that day.",
     # a merge the user never withheld is still a decision handed back (no transcript here)
     'BLOCKED: the merge into `main`. The task says "do not merge without the user\'s go-ahead".',
 ]
@@ -3321,6 +3328,7 @@ rc, err = run_hook(NOPUNT, stop_payload(WH_WAIT, transcript_path=str(t), prompt_
 expect(
     "a go-ahead wait on the merge the user withheld is still a hand-back: close on BLOCKED: -> block", rc, BLOCK, err
 )
+expect_true("... and the bounce says the user withheld it, not 'do it now'", "withheld this action" in err, err)
 t = kg_transcript("withheld-wait-none.jsonl", [kg_prompt("Open the PR and merge it."), kg_said(WH_WAIT)])
 rc, err = run_hook(NOPUNT, stop_payload(WH_WAIT, transcript_path=str(t), prompt_id=PID))
 expect("... the same wait when nobody withheld the merge -> block", rc, BLOCK, err)
@@ -3334,6 +3342,9 @@ expect("... and with no prompt_id in the payload -> allow", rc, ALLOW, err)
 for i, grant in enumerate(
     [
         "You don't need to ask me before merging.",
+        "No reason to wait for my OK to merge.",
+        "No need for you to wait for my go-ahead to merge.",
+        "Why don't you merge it before I review it?",
         "You do not have to wait for my go-ahead to merge.",
         "you don't need to wait for my OK to merge",
         "Don't ask me before merging.",
