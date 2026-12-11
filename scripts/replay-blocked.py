@@ -2,11 +2,9 @@
 """replay-blocked: every recorded BLOCKED: close through no-punt's paragraph gate, before and after a change.
 
 Reads Claude Code transcripts (read-only) - and, with --extra, eval traces - and judges each distinct assistant
-message that carries a `BLOCKED:` line with `blocked_backed(text, refused=False, withheld)` of this
-checkout's no-punt and of no-punt at a baseline git ref (default `main`). That is the paragraph alone: the
-user-held items and the
-what/where/who questions and the actions the session's own prompts withheld, not the refused calls a live
-transcript adds. It prints the verdicts that differ -
+message that carries a `BLOCKED:` line with `blocked_backed(text, refused=False)` of this checkout's no-punt and
+of no-punt at a baseline git ref (default `main`). That is the paragraph alone: the user-held items and the
+what/where/who questions, not the refused calls a live transcript adds. It prints the verdicts that differ -
 `backed->BOUNCE` is a close the change now bounces, `BOUNCE->backed` one it now lets through - with the
 paragraph, so each can be read for what it is: a value the user holds, or a decision handed back.
 
@@ -46,55 +44,33 @@ def load(path: Path, name: str) -> ModuleType:
     return module
 
 
-Close = tuple[str, frozenset[str]]
-
-
-def texts(path: Path, reader: ModuleType | None = None) -> Iterator[tuple[str, frozenset[str], dict[str, str]]]:
-    """The assistant text blocks in one transcript that carry a BLOCKED: line, each with the actions the session's
-    own prompts had withheld by then (read with `reader`, the checkout's no-punt, when it has `withheld_in`) and the
-    prompt that withheld each, as the live hook tracks them: a later go-ahead or /clear releases a hold."""
+def texts(path: Path) -> Iterator[str]:
+    """The assistant text blocks in one transcript that carry a BLOCKED: line."""
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as exc:
         print(f"replay-blocked: skipped {path} ({exc})", file=sys.stderr)
         return
-    withheld: dict[str, str] = {}  # stem -> the prompt that withheld it
-    reads = reader is not None and hasattr(reader, "withheld_in")
     for line in lines:
-        prompt_like = reads and '"user"' in line
-        if "BLOCKED:" not in line and not prompt_like:
+        if "BLOCKED:" not in line:
             continue
         try:
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if not isinstance(record, dict):
-            continue
-        if prompt_like and reader is not None and reader.is_prompt(record):
-            message = record.get("message")
-            content = message.get("content") if isinstance(message, dict) else None
-            if reader.command_of(content) == "clear":
-                withheld = {}
-            for stem in reader.granted_in(record):
-                withheld.pop(stem, None)
-            for stem in reader.withheld_in(record):
-                withheld[stem] = " ".join(reader.users_words(record).split())[:160]
-            continue
-        message = record.get("message")
+        message = record.get("message") if isinstance(record, dict) else None
         if not isinstance(message, dict) or message.get("role") != "assistant":
             continue
         content = message.get("content")
         for block in content if isinstance(content, list) else []:
             if isinstance(block, dict) and block.get("type") == "text" and "BLOCKED:" in str(block.get("text")):
-                yield str(block["text"]), frozenset(withheld), dict(withheld)
+                yield str(block["text"])
 
 
-def closes(projects: Path, extra: list[str], reader: ModuleType | None = None) -> dict[Close, dict[str, str]]:
-    """Each distinct BLOCKED: message with what its session had withheld (and where), in the order first seen.
-    Subagent transcripts are left out: no-punt does not judge a subagent's stop, and their first prompt is the
-    lead's brief, not the user's words."""
-    seen: dict[Close, dict[str, str]] = {}
-    paths = [  # as friction: subagent and workflow transcripts hold no session's own stop
+def closes(projects: Path, extra: list[str]) -> list[str]:
+    """Each distinct BLOCKED: message, in the order first seen."""
+    seen: dict[str, None] = {}
+    paths = [  # as friction: subagent and workflow transcripts hold no session's own stop - no-punt never judges them
         p
         for p in sorted(projects.rglob("*.jsonl"))
         if not any(part == "subagents" or part.startswith("wf_") for part in p.parts)
@@ -102,16 +78,9 @@ def closes(projects: Path, extra: list[str], reader: ModuleType | None = None) -
     for pattern in extra:
         paths += sorted(Path(p) for p in glob.glob(pattern, recursive=True))
     for path in paths:
-        for text, withheld, sources in texts(path, reader):
-            seen.setdefault((text, withheld), sources)
-    return seen
-
-
-def judge(module: ModuleType, text: str, withheld: frozenset[str]) -> bool:
-    """blocked_backed on the paragraph alone - with the session's withheld actions where the module reads them."""
-    if hasattr(module, "withheld_in"):
-        return bool(module.blocked_backed(text, False, set(withheld)))
-    return bool(module.blocked_backed(text, False))
+        for text in texts(path):
+            seen.setdefault(text)
+    return list(seen)
 
 
 def main() -> int:
@@ -135,27 +104,25 @@ def main() -> int:
         base_path = Path(tmp) / "nopunt_baseline.py"
         base_path.write_text(source.stdout, encoding="utf-8")
         base = load(base_path, "nopunt_baseline")
-    messages = closes(args.projects, args.extra, new)
+    messages = closes(args.projects, args.extra)
     backed_new = backed_base = 0
     diffs: list[tuple[str, str]] = []
     bounced: list[str] = []
-    for (text, withheld), sources in messages.items():
-        now = judge(new, text, withheld)
-        before = judge(base, text, withheld)
+    for text in messages:
+        now = bool(new.blocked_backed(text, False))
+        before = bool(base.blocked_backed(text, False))
         backed_new += now
         backed_base += before
         paragraph = new.blocked_paragraph(text)
         if now != before:
-            why = "".join(f"\n    (withheld {stem!r} by: {sources[stem]!r})" for stem in sorted(withheld))
-            diffs.append(("BOUNCE->backed" + why if now else "backed->BOUNCE", paragraph))
+            diffs.append(("BOUNCE->backed" if now else "backed->BOUNCE", paragraph))
         elif not now:
             bounced.append(paragraph)
     print(f"BLOCKED: closes replayed: {len(messages)}")
     print(f"backed by the paragraph alone: {backed_new} now, {backed_base} at {args.baseline}")
     print(f"verdicts that differ from {args.baseline}: {len(diffs)}")
     for verdict, paragraph in diffs:
-        head, _, held = verdict.partition("\n")
-        print(f"\n[{head}] {paragraph[:400]}" + (f"\n{held}" if held else ""))
+        print(f"\n[{verdict}] {paragraph[:400]}")
     if args.all:
         print(f"\nbounced by both ({len(bounced)}):")
         for paragraph in bounced:

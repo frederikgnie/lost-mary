@@ -444,18 +444,15 @@ same for no-punt's `BLOCKED:` gate: every recorded `BLOCKED:` close (and,
 with `--extra`, eval traces - a `--keep-temp` reading leaves them at
 `%TEMP%/claude-eval-*/out/trace.jsonl`) judged on its paragraph by this checkout and the
 baseline, each differing verdict printed with its paragraph. Re-run it after
-changing USER_HELD, the possession check or the withheld-action check; four review
-rounds of PR #48 invented wordings both ways, the replay showed what models actually
-write. It also reads each session's own prompts, so a close on an action the user
-withheld ("do not merge without my go-ahead") is judged as the live hook judges it,
-the hold released by a later go-ahead or `/clear`; it prints the prompt behind each
-hold, and leaves subagent transcripts out (no-punt does not judge a subagent's stop),
-so counts from before 2026-12-11 are not comparable. The reading at PR #56's head
-(4,363 closes): 18 newly backed - spend, downloads, stopping processes, messages sent
-as the user, one merge a session's brief withheld - and none newly bounced, after
-two review rounds had found grants read as holds, rates read as spend, narrative
-"stopped" read as killing a process, and an excused go-ahead wait that let the rest
-of its message through unchecked.
+changing USER_HELD or the possession check; four review rounds of PR #48
+invented wordings both ways, the replay showed what models actually write.
+It leaves out subagent and `wf_*` transcripts (no-punt never judges their stops),
+so counts from before 2026-12-11 are not comparable. PR #56 tried a second way to
+back a close - an action the user's own prompt withheld ("don't push until I've
+looked") - and dropped it after four review rounds: a hold backs the whole
+`BLOCKED:` paragraph, so the rest of the message (a leftover list, a reworded
+menu) went through unchecked for the rest of the session. The replay cannot see
+that: it judges the paragraph alone.
 `python scripts/replay-evidence.py [--baseline REF] [--extra GLOB]` does the
 same for check-evidence's message rules: every recorded check-evidence
 bounce, its reply judged by this checkout and the baseline on the "ran no

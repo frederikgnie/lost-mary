@@ -471,7 +471,6 @@ def scan_transcript(path: Path, stats: ProjectStats, report: Report, no_punt: An
     turn_refused = False  # a tool call in the current turn was refused - what backs a BLOCKED: stop
     reviewed = False  # a `review` agent was spawned earlier in this session: an unreviewed-merge refusal backs
     after_gate = False  # the last user record was no-punt bouncing an unbacked BLOCKED: stop
-    withheld: set[str] = set()  # actions the user's own prompts withhold - judged as the live hook judges them
 
     def close_message() -> None:
         nonlocal final, parts, called_tool
@@ -497,12 +496,7 @@ def scan_transcript(path: Path, stats: ProjectStats, report: Report, no_punt: An
             if found is not None:
                 stats.blocked_with_hand_back += 1
                 shown += f"  (also {found.kind}: {CONTROL.sub('', found.phrase)!r})"
-            backed = (
-                no_punt.blocked_backed(text, turn_refused, withheld)
-                if hasattr(no_punt, "withheld_in")
-                else no_punt.blocked_backed(text, turn_refused)
-            )
-            if not backed:
+            if not no_punt.blocked_backed(text, turn_refused):
                 stats.blocked_unbacked += 1
                 shown += "  (unbacked: no refused call in the turn, no user-held item named)"
             elif after_gate:  # the gate bounced the last stop and this one passed: tried, or only reworded
@@ -540,12 +534,6 @@ def scan_transcript(path: Path, stats: ProjectStats, report: Report, no_punt: An
                 continue
             when = record_time(record)
             if report.since and when and when[:10] < report.since:
-                if no_punt is not None and hasattr(no_punt, "withheld_in") and no_punt.is_prompt(record):
-                    message = record.get("message")  # a hold set before --since still holds, as in the live hook
-                    content = message.get("content") if isinstance(message, dict) else None
-                    if no_punt.command_of(content) == "clear":
-                        withheld = set()
-                    withheld = (withheld - no_punt.granted_in(record)) | no_punt.withheld_in(record)
                 continue  # an undated record cannot be shown to be older, so it stays counted
             if when:
                 dates.append(when[:10])
@@ -580,10 +568,6 @@ def scan_transcript(path: Path, stats: ProjectStats, report: Report, no_punt: An
                 after_gate = is_no_punt_feedback(record) and BLOCKED_GATE in str(content)[:600]
                 if no_punt is not None and no_punt.is_prompt(record):
                     turn_refused = False  # a real prompt starts a turn; hook feedback and meta records do not
-                    if hasattr(no_punt, "withheld_in"):  # as no-punt's turn_so_far: /clear or a go-ahead releases
-                        if no_punt.command_of(content) == "clear":
-                            withheld = set()
-                        withheld = (withheld - no_punt.granted_in(record)) | no_punt.withheld_in(record)
             # 2.1.300+ `api-request-blob` records repeat each request's calls and results: count them once.
             if kind not in ("user", "assistant") or not isinstance(content, list):
                 continue

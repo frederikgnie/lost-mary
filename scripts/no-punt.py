@@ -250,15 +250,22 @@ PERMISSION_ACTION = (
     r"|post(?:s|ed|ing)?\b(?!-)\s+(?:(?:it|them|this|that)\s+)?(?:as\s+you|on\s+your\s+behalf|to\s+(?:slack|teams|github|the\s+\w+))"
     # stopping a process: "stopping record chunk pid 22348", "killing pids 5172 and 16496", "stopping ... helper
     # processes" - never "I stopped after two runs" or "stop processing", which are no process (review of PR #56)
-    r"|purchas(?:e|es|ing)\s+(?:a|an|one|the|another)\b|buy(?:ing)?\s+(?:a|an|one|the|another)\b|\b(?:stop(?:ping)?|kill(?:ing)?)\b[^.\n]{0,60}?\b(?:process(?:es)?|process\s+ids?|pids?)\b)"
+    # a purchase of something the user pays for - "buying one month of Open-Meteo history" - never market trading:
+    # "keeps buying 10 MW", "buying the Q1 base contract" (review of PR #56)
+    r"|(?:purchas(?:e|es|ing)|buy(?:ing)?)\s+(?:a|an|one|another)\s+(?:[\w-]+\s+){0,2}?(?:months?|years?|licen[cs]es?"
+    r"|subscriptions?|plans?|credits?|seats?|tiers?|datasets?)\b|\b(?:stop(?:ping)?|kill(?:ing)?)\b[^.\n]{0,60}?\b(?:process(?:es)?|process\s+ids?|pids?)\b)"
 )
 # an amount of money, not a rate ("EUR 50/MWh", "\N{EURO SIGN}4,000/MWh" are prices in this user's power markets)
 AMOUNT = (
-    r"(?:(?:\$|\N{EURO SIGN}|\N{POUND SIGN})\s?\d+(?:[.,]\d+)*+[km]?+"
-    r"|\b\d+(?:[.,]\d+)*+\s?[km]?\s?(?:usd|eur|dkk|gbp)\b)"
+    r"(?:(?:\$|\N{EURO SIGN}|\N{POUND SIGN})\s?\d++(?:[.,]\d+)*+[km]?+"
+    r"|\b\d++(?:[.,]\d+)*+\s?[km]?\s?(?:usd|eur|dkk|gbp)\b)"
     r"(?!\s*(?:/|per\b)\s*(?:mwh|kwh|mw|kw|h|hr|hour|day)\b)"
 )
-EXPLICIT_OK = r"(?:your\s+(?:explicit\s+)?|explicit\s+)(?:ok|okay|yes|approval|permission|go-?ahead|consent)"
+# ... and the OK for an action, not a decision: "your approval on which bidding zones" is a choice handed back
+EXPLICIT_OK = (
+    r"(?:your\s+(?:explicit\s+)?|explicit\s+)(?:ok|okay|yes|approval|permission|go-?ahead|consent)"
+    r"(?!\s+(?:on|for|about|as\s+to)\s+(?:which|whether|what|how|where|who))"
+)
 # The OK has to be the OK for the action: "downloading a file needs your explicit OK", "your OK to download
 # py-spy", "needs your explicit yes, because it posts as you" - not "the price download fails ...; your approval on
 # whether to drop that day" (review of PR #56: a data decision beside the noun). No full stop or semicolon between.
@@ -364,121 +371,6 @@ USER_POSSESSES = re.compile(
     + CLAUSE_ENDS,
     re.IGNORECASE,
 )
-# An action the user's own words withhold until they say so: "do not merge without my go-ahead", "don't push
-# until I've looked", "ask me before deploying". A BLOCKED: that names such an action - or a go-ahead wait for it
-# - is what the user asked for, not a hand-back: "the task says QUOTED" was bounced 30 times in three days
-# (2026-12-08..11) for doing as told. Read from the session's real prompts only - never an agent's message, a
-# task notification or pasted text - so a reply cannot back itself by quoting an instruction nobody gave.
-WITHHELD_ACTION = r"(merg|push|deploy|download|send|post|publish|delet|releas|archiv|retag|spend|buy|purchas)"
-# ... and the condition is the user's own say-so, not a step the session can take ("without a review" is not).
-USERS_SAY_SO = (
-    r"(?:without\s+(?:my|the\s+user'?s|your|explicit)\s+(?:explicit\s+)?(?:go-?ahead|ok|okay|approval|yes|say-?so"
-    r"|sign-?off|permission|consent)|(?:until|unless|before)\s+(?:I|the\s+user|you\s+hear\s+from\s+me)\b)"
-)
-# The word forms of an action, never a prefix: merge/merged/merging, not postgres or post-merge.
-FORMS = r"(?:e|es|ed|ing|s|ged|ging|ion|ions|ment|ments)?\b(?!-)"
-# Between "do not" and the action only fillers may stand: "don't hesitate to merge without my go-ahead" grants.
-FILLER = r"(?:\s+(?:ever|just|yet|actually|go\s+ahead\s+and|you))?\s+"
-WITHHOLDS = re.compile(
-    r"\b(?:do\s+not|don'?t|never|not\s+to)"
-    + FILLER
-    + WITHHELD_ACTION
-    + FORMS
-    + r"[^.\n]{0,80}?\b"
-    + USERS_SAY_SO
-    + r"|\bask\s+(?:me\s+)?(?:first\s+)?before\s+(?:\w+\s+){0,2}?"
-    + WITHHELD_ACTION
-    + FORMS
-    + r"|\bwait\s+for\s+my\s+(?:go-?ahead|ok|okay|approval|yes)\b[^.\n]{0,40}?\b"
-    + WITHHELD_ACTION
-    + FORMS,
-    re.IGNORECASE,
-)
-# "don't ask me before merging", "no need to wait for my go-ahead to merge": a grant, not a hold.
-INVERTED = re.compile(
-    r"\b(?:(?:don'?t|do\s+not|never|no|needn'?t)(?:\s+(?:need|have|bother|ever|reason))?(?:\s+for\s+you)?(?:\s+to)?"
-    r"|without\s+having\s+to)\s+$|\bwhy\s+$",
-    re.IGNORECASE,
-)
-# A later prompt that tells the session to go ahead releases the hold: "go ahead, merge #7", "you can merge all".
-GRANTS = re.compile(
-    r"\b(?:go\s+ahead(?:\s+and)?|you\s+(?:can|may)|please|feel\s+free\s+to|ok(?:ay)?|yes|now)[,:;]?\s+(?:just\s+)?"
-    + WITHHELD_ACTION
-    + FORMS
-    + r"(?!\s+conflicts?)"
-    + r"|^[ \t]*"
-    + WITHHELD_ACTION
-    + FORMS
-    + r"\s+(?:it|them|all|#\d+|the\s+pr|pr\s*#?\d+)",
-    re.IGNORECASE | re.MULTILINE,
-)
-NOT_THE_USER = (
-    "<agent-message",
-    "<teammate-message",
-    "<bash-stdout",
-    "<local-command-stdout",
-    "<task-notification",
-    "[SYSTEM NOTIFICATION",
-    "<side-sessions-event",
-    "<ci-monitor-event",
-    "Another Claude session sent a message",
-    "[Subagent hand-back]",
-)
-PASTED = re.compile(r"<pasted_content[^>]*>.*?</pasted_content[^>]*>", re.DOTALL)
-
-
-def users_words(record: dict[str, Any]) -> str:
-    """The user's own words in a prompt record; empty for an agent's, the app's or the model's own text."""
-    if record.get("isCompactSummary"):  # the model's summary of the conversation, not the user (trail.py too)
-        return ""
-    message = record.get("message")
-    raw = text_of(message.get("content")) if isinstance(message, dict) else ""
-    text = TAG_BLOCK.sub(" ", raw)
-    if any(marker in text.lstrip()[:400] for marker in NOT_THE_USER):
-        return ""
-    return PASTED.sub(" ", text)
-
-
-def withheld_in(record: dict[str, Any]) -> set[str]:
-    """The action stems a real prompt withholds until the user says so (none for an agent's or the app's text)."""
-    text = users_words(record)
-    held: set[str] = set()
-    for match in WITHHOLDS.finditer(text):
-        stem = next((g for g in match.groups() if g), None)
-        if stem and not INVERTED.search(text[max(0, match.start() - 40) : match.start()]):
-            held.add(stem.lower())
-    return held
-
-
-def granted_in(record: dict[str, Any]) -> set[str]:
-    """The action stems a real prompt tells the session to go ahead with - a release of an earlier hold."""
-    text = users_words(record)
-    negated = re.compile(r"\b(?:not|never|don'?t|no)\b|n't\b", re.IGNORECASE)
-    return {
-        next(g for g in m.groups() if g).lower()
-        for m in GRANTS.finditer(text)
-        if any(m.groups()) and not negated.search(text[max(0, m.start() - 25) : m.end()])
-    }
-
-
-# The user's say-so, as theirs: "your go-ahead", "the user's OK", "your review" - a bare "ok" or "review" is not.
-SAY_SO = (
-    r"(?:(?:your|the\s+user'?s)\s+(?:explicit\s+)?(?:go-?ahead|go|ok|okay|yes|approval|say-?so|sign-?off"
-    r"|permission|consent|review)|(?:you|the\s+user)\s+(?:approve|say\s+so|confirm)|as\s+you\s+asked"
-    r"|per\s+your\s+instructions?)\b"
-)
-
-
-def names_withheld(text: str, withheld: set[str]) -> bool:
-    """Whether the text waits on an action the user withheld: the action and the user's say-so within 60 characters.
-    "should I revert #246 (merged after review), or keep it merged?" waits on no say-so of theirs - still bounced."""
-    if not withheld:
-        return False
-    action = r"\b(?:" + "|".join(sorted(withheld)) + r")" + FORMS
-    near = action + r"[^.\n]{0,60}?" + SAY_SO + r"|" + SAY_SO + r"[^.\n]{0,60}?" + action
-    return re.search(near, text, re.IGNORECASE) is not None
-
-
 DECIDED = re.compile(
     # plurals and "options" since "these/those" became possession pronouns (review of PR #51)
     r"\b(?:decid\w*|decision|choices?|options?|trade-?offs?|your\s+call|the\s+call\s+(?:on|is)\b|choos\w*|approv\w*|sign-?off"
@@ -748,7 +640,6 @@ class Turn:
     merge_unreviewed: bool = False  # a merge refused as unreviewed before any `review` spawn: not a stop
     lost_mary: bool = False  # /lost-mary invoked since the last /clear
     task: str = ""  # the user's own words that started the turn
-    withheld: set[str] = field(default_factory=set)  # actions the user's own prompts withhold (whole session)
     done_means: str = ""  # the `Done means` line the lead wrote in this turn, if any
     done_means_raw: str = ""  # the same line as written, backticks kept: where the gate reads its command
     gated: int = 0  # of the bounces, those of the completion gate (it asks once per turn)
@@ -894,7 +785,6 @@ def turn_so_far(transcript: Path, prompt_id: str | None) -> Turn:
     turn = Turn()
     collecting = prompt_id is None
     reviewed = False  # a `review` agent was spawned earlier in the session (any turn)
-    withheld: set[str] = set()  # session-wide until /clear or the user's own go-ahead releases it
     pending: dict[str, Step] = {}  # tool_use id -> the step its result completes
     with transcript.open("r", encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -916,12 +806,9 @@ def turn_so_far(transcript: Path, prompt_id: str | None) -> Turn:
                     turn.lost_mary = True
                 case "clear":
                     turn.lost_mary = False
-                    withheld = set()
                 case _:
                     pass
             prompt = is_prompt(record)
-            if prompt:  # a later go-ahead releases a hold; the prompt's own holds win over its grants
-                withheld = (withheld - granted_in(record)) | withheld_in(record)
             if prompt_id is not None:
                 pid = record.get("promptId")
                 if not collecting:
@@ -982,7 +869,6 @@ def turn_so_far(transcript: Path, prompt_id: str | None) -> Turn:
                         turn.done_means = " ".join(CONTROL.sub("", framed.group(1)).replace("**", "").split())[:200]
                         raw = re.split(r"(?i)means", framed.group(0), maxsplit=1)[-1]
                         turn.done_means_raw = CONTROL.sub("", raw)[:400]
-    turn.withheld = withheld
     return turn
 
 
@@ -1129,7 +1015,7 @@ def blocked_paragraph(text: str) -> str:
     return ""
 
 
-def blocked_backed(text: str, refused: bool, withheld: set[str] | None = None) -> bool:
+def blocked_backed(text: str, refused: bool) -> bool:
     """Whether a BLOCKED: stop has what it claims: a refused call in the turn, or a user-held item in its paragraph.
 
     `refused` is the turn's - from the transcript here, from the scan in friction.py. Without a transcript the
@@ -1137,8 +1023,6 @@ def blocked_backed(text: str, refused: bool, withheld: set[str] | None = None) -
     """
     if refused:
         return True
-    if names_withheld(blocked_paragraph(text), withheld or set()):  # the user's own prompt withheld this action -
-        return True  # read as written: quoting that instruction back is fine, the transcript already confirmed it
     paragraph = strip_quoted(blocked_paragraph(text))  # `gh pr merge --delete-branch` backs nothing
     if USER_HELD.search(paragraph) or names_possession(paragraph):
         return True
@@ -1308,7 +1192,7 @@ def completion_gap(payload: dict[str, Any], turn: Turn) -> HandBack | None:
     return None
 
 
-def bounce_text(found: HandBack, subagent: bool, turn: Turn, message: str = "") -> str:
+def bounce_text(found: HandBack, subagent: bool, turn: Turn) -> str:
     if subagent:
         return f"{SUBAGENT_HEADER}\n{SUBAGENT_BODY.format(phrase=found.phrase)}"
     if found.kind == "parked":
@@ -1323,12 +1207,6 @@ def bounce_text(found: HandBack, subagent: bool, turn: Turn, message: str = "") 
     else:
         body = {"remaining": REMAINING_BODY, "unclosed": UNCLOSED_BODY}.get(found.kind, GO_AHEAD_BODY)
         lines = [OPEN_HEADER, body.format(phrase=found.phrase)]
-    held = sorted(turn.withheld)
-    if held and re.search(r"\b(?:" + "|".join(held) + r")" + FORMS, found.phrase + " " + message, re.IGNORECASE):
-        lines.append(
-            "The user's own prompt withheld this action until they say so: do not take it. Close on one line "
-            "`BLOCKED: <the action> waits for your go-ahead`, naming their go-ahead; that stop is allowed."
-        )
     if turn.merge_unreviewed and found.kind in ("assigned", "blocked"):
         lines.append(MERGE_REMEDY)
     if turn.lost_mary and found.kind not in ("unclosed", "assigned", "blocked", "unproven"):
@@ -1364,7 +1242,7 @@ def main() -> int:
             notice(f"cannot read {transcript} ({exc})")
     subagent = isinstance(payload.get("agent_id"), str)
     if "BLOCKED" in states:
-        if subagent or blocked_backed(message, turn.refused, turn.withheld):
+        if subagent or blocked_backed(message, turn.refused):
             return 0  # a subagent's BLOCKED: is a report to the lead, who judges it; its own form is MISSING:
         found: HandBack | None = HandBack("blocked", " ".join(blocked_paragraph(message).split())[:160])
     else:
@@ -1388,7 +1266,7 @@ def main() -> int:
     if turn.bounces >= TURN_CAP:
         notice(f"{turn.bounces} bounces in this turn - allowing")
         return 0
-    print(bounce_text(found, subagent, turn, message), file=sys.stderr)
+    print(bounce_text(found, subagent, turn), file=sys.stderr)
     return 2
 
 
