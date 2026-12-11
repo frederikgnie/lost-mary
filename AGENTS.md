@@ -447,10 +447,15 @@ baseline, each differing verdict printed with its paragraph. Re-run it after
 changing USER_HELD, the possession check or the withheld-action check; four review
 rounds of PR #48 invented wordings both ways, the replay showed what models actually
 write. It also reads each session's own prompts, so a close on an action the user
-withheld ("do not merge without my go-ahead") is judged as the live hook judges it;
-the first run with that (2026-12-11, 4,347 closes) let 30 correct closes through,
-none newly bounced, after it had caught three wrong passes (a revert-or-keep menu,
-reconciliation figures read as spend).
+withheld ("do not merge without my go-ahead") is judged as the live hook judges it,
+the hold released by a later go-ahead or `/clear`; it prints the prompt behind each
+hold, and leaves subagent transcripts out (no-punt does not judge a subagent's stop),
+so counts from before 2026-12-11 are not comparable. The reading at PR #56's head
+(4,359 closes): 21 newly backed - spend, downloads, stopping processes, messages sent
+as the user, one merge a session's brief withheld - and none newly bounced, after
+two review rounds had found grants read as holds, rates read as spend, narrative
+"stopped" read as killing a process, and an excused go-ahead wait that let the rest
+of its message through unchecked.
 `python scripts/replay-evidence.py [--baseline REF] [--extra GLOB]` does the
 same for check-evidence's message rules: every recorded check-evidence
 bounce, its reply judged by this checkout and the baseline on the "ran no

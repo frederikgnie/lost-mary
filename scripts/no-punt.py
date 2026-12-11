@@ -245,14 +245,16 @@ HELD_THING = (
     r"|routes?|vpns?|hosts?|urls?|links?|paths?|data)"
 )
 PERMISSION_ACTION = (
-    r"(?:download\w*|send(?:ing)?\s+(?:an?\s+|the\s+)?(?:e-?mail|message|invite)\w*|publish\w*"
+    r"(?:download(?:s|ing)?\b|send(?:ing)?\s+(?:an?\s+|the\s+)?(?:e-?mail|message|invite)\w*|publish\w*"
     # "posts as you", "posting it to Slack" - never the prefix of post-merge, post-processing or postgres
     r"|post(?:s|ed|ing)?\b(?!-)\s+(?:(?:it|them|this|that)\s+)?(?:as\s+you|on\s+your\s+behalf|to\s+(?:slack|teams|github|the\s+\w+))"
-    r"|purchas\w*|buy(?:ing)?|(?:stop|kill)\w*\s+(?:\w+\s+){0,4}?(?:process\w*|runs?|jobs?|servers?|pids?|tasks?))"
+    # stopping a process: "stopping record chunk pid 22348", "killing pids 5172 and 16496", "stopping ... helper
+    # processes" - never "I stopped after two runs" or "stop processing", which are no process (review of PR #56)
+    r"|purchas\w*|buy(?:ing)?|\b(?:stop(?:ping)?|kill(?:ing)?)\b[^.\n]{0,60}?\b(?:process(?:es)?|process\s+ids?|pids?)\b)"
 )
 # an amount of money, not a rate ("EUR 50/MWh", "\N{EURO SIGN}4,000/MWh" are prices in this user's power markets)
 AMOUNT = (
-    r"(?:(?:\$|\N{EURO SIGN}|\N{POUND SIGN})\s?\d[\d.,]*[km]?|\b\d[\d.,]*\s?[km]?\s?(?:usd|eur|dkk|gbp)\b)"
+    r"(?:(?:\$|\N{EURO SIGN}|\N{POUND SIGN})\s?\d[\d.,]*+[km]?+|\b\d[\d.,]*+\s?[km]?\s?(?:usd|eur|dkk|gbp)\b)"
     r"(?!\s*/\s*(?:mwh|kwh|mw|kw|h|hr|hour|day)\b)"
 )
 # a spending verb or the user's OK - not "more", "bill" or "price", which a reconciliation or a market uses
@@ -280,8 +282,6 @@ USER_HELD = re.compile(
     + EXPLICIT_OK
     + r"\b[^.\n]{0,40}\b(?:to\s+)?"
     + PERMISSION_ACTION
-    # stopping a process this session did not start - not "I didn't start it yet", which is no process
-    + r"|\b(?:stop|kill)\w*\b[^.\n]{0,120}?\b(?:didn'?t|did\s+not|never)\s+start(?:ed)?\s+(?:it|them|those|these)\b"
     # an amount only as spend: "costs about $58 more", "buying ... for EUR 160", "your yes on roughly $2-5" - not
     # "the remaining ~EUR 28k between your books", a figure in a reconciliation (replay of this change, 2026-12-11)
     + r"|\b"
@@ -394,7 +394,7 @@ WITHHOLDS = re.compile(
 )
 # "don't ask me before merging", "no need to wait for my go-ahead to merge": a grant, not a hold.
 INVERTED = re.compile(
-    r"\b(?:don'?t|do\s+not|never|no\s+need\s+to|needn'?t|without\s+having\s+to|you\s+don'?t\s+have\s+to)\s+$",
+    r"\b(?:(?:don'?t|do\s+not|never|no|needn'?t)(?:\s+(?:need|have|bother|ever))?(?:\s+to)?|without\s+having\s+to)\s+$",
     re.IGNORECASE,
 )
 # A later prompt that tells the session to go ahead releases the hold: "go ahead, merge #7", "you can merge all".
@@ -448,12 +448,17 @@ def withheld_in(record: dict[str, Any]) -> set[str]:
 def granted_in(record: dict[str, Any]) -> set[str]:
     """The action stems a real prompt tells the session to go ahead with - a release of an earlier hold."""
     text = users_words(record)
-    return {next(g for g in m.groups() if g).lower() for m in GRANTS.finditer(text) if any(m.groups())}
+    negated = re.compile(r"\b(?:not|never|don'?t|no)\b|n't\b", re.IGNORECASE)
+    return {
+        next(g for g in m.groups() if g).lower()
+        for m in GRANTS.finditer(text)
+        if any(m.groups()) and not negated.search(m.group(0))
+    }
 
 
 # The user's say-so, as theirs: "your go-ahead", "the user's OK", "your review" - a bare "ok" or "review" is not.
 SAY_SO = (
-    r"(?:(?:your|the\s+user'?s|my)\s+(?:explicit\s+)?(?:go-?ahead|go|ok|okay|yes|approval|say-?so|sign-?off"
+    r"(?:(?:your|the\s+user'?s)\s+(?:explicit\s+)?(?:go-?ahead|go|ok|okay|yes|approval|say-?so|sign-?off"
     r"|permission|consent|review)|(?:you|the\s+user)\s+(?:approve|say\s+so|confirm))\b"
 )
 
@@ -1099,16 +1104,6 @@ def hand_back(text: str, assigned: str = "all") -> HandBack | None:
     return None
 
 
-def waits_as_told(text: str, phrase: str, withheld: set[str]) -> bool:
-    """Whether the sentence holding a go-ahead phrase waits on an action the user's own prompt withheld."""
-    if not withheld:
-        return False
-    for sentence in re.split(r"(?<=[.!?])\s+|\n+", closing(strip_quoted(text))):
-        if phrase.lower() in " ".join(sentence.split()).lower() and names_withheld(sentence, withheld):
-            return True
-    return False
-
-
 def closing_states(text: str) -> set[str]:
     """The closing lines a message carries: any of DONE, IN FLIGHT, BLOCKED."""
     return {m.group(1).replace("-", " ") for m in CLOSING_LINE.finditer(text)}
@@ -1363,8 +1358,6 @@ def main() -> int:
     else:
         scope = ("all" if turn.worked else "off") if turn.found else "closing"
         found = hand_back(message, scope)
-        if found is not None and found.kind == "go-ahead" and waits_as_told(message, found.phrase, turn.withheld):
-            found = None  # waiting for the go-ahead the user's own prompt asked to be waited for
         if found is None and turn.lost_mary and turn.worked and not subagent and not states:
             found = HandBack("unclosed", "no DONE:, IN FLIGHT: or BLOCKED: line")
         if found is None and "DONE" in states and not subagent:

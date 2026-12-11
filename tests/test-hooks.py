@@ -3087,6 +3087,12 @@ UNBACKED = [
     "BLOCKED: the books show ~\N{EURO SIGN}28k more than the exchange bill.",
     "BLOCKED: the price cap - \N{EURO SIGN}4,000/MWh or \N{EURO SIGN}3,000/MWh - your call.",
     "BLOCKED: I didn't start it yet - which schema do you prefer?",
+    "BLOCKED: Stopping here; I didn't start it yet - which schema do you prefer?",
+    "BLOCKED: the spread costs about \N{EURO SIGN}3.20/MWh more than the baseline; which curve should we use?",
+    "BLOCKED: the spread costs \N{EURO SIGN}120/MWh; your approval on which curve.",
+    "BLOCKED: I stopped after two runs; a third needs your go-ahead.",
+    "BLOCKED: I'll stop the remaining tasks here; continuing needs your go-ahead.",
+    "BLOCKED: the downloaded prices disagree with the exchange's; your approval on which source.",
     # a merge the user never withheld is still a decision handed back (no transcript here)
     'BLOCKED: the merge into `main`. The task says "do not merge without the user\'s go-ahead".',
 ]
@@ -3310,7 +3316,11 @@ t = kg_transcript(
     "withheld-wait.jsonl", [kg_prompt("Open the PR. Do not merge without my go-ahead."), kg_said(WH_WAIT)]
 )
 rc, err = run_hook(NOPUNT, stop_payload(WH_WAIT, transcript_path=str(t), prompt_id=PID))
-expect("a go-ahead wait on the merge the user withheld -> allow", rc, ALLOW, err)
+# review of PR #56: excusing the wait let the rest of the message (a leftover list, a closing question) through
+# unchecked; a wait on a held action closes on BLOCKED:, which the hold backs
+expect(
+    "a go-ahead wait on the merge the user withheld is still a hand-back: close on BLOCKED: -> block", rc, BLOCK, err
+)
 t = kg_transcript("withheld-wait-none.jsonl", [kg_prompt("Open the PR and merge it."), kg_said(WH_WAIT)])
 rc, err = run_hook(NOPUNT, stop_payload(WH_WAIT, transcript_path=str(t), prompt_id=PID))
 expect("... the same wait when nobody withheld the merge -> block", rc, BLOCK, err)
@@ -3323,6 +3333,9 @@ rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t)))
 expect("... and with no prompt_id in the payload -> allow", rc, ALLOW, err)
 for i, grant in enumerate(
     [
+        "You don't need to ask me before merging.",
+        "You do not have to wait for my go-ahead to merge.",
+        "you don't need to wait for my OK to merge",
         "Don't ask me before merging.",
         "No need to wait for my go-ahead to merge.",
         "Don't hesitate to merge without my go-ahead.",
@@ -3346,6 +3359,35 @@ t = kg_transcript(
 )
 rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t), prompt_id=PID))
 expect("... /clear drops the hold -> block", rc, BLOCK, err)
+MENU_MY = "BLOCKED: should I revert #246, which I merged after my review, or keep it?"
+t = kg_transcript("withheld-menu-my.jsonl", [kg_prompt("Do not merge without my go-ahead."), kg_said(MENU_MY)])
+rc, err = run_hook(NOPUNT, stop_payload(MENU_MY, transcript_path=str(t), prompt_id=PID))
+expect("... the model's own 'my review' is not the user's say-so -> block", rc, BLOCK, err)
+t = kg_transcript(
+    "withheld-negated-grant.jsonl",
+    [HOLD, kg_said("PR #7 is open."), kg_prompt("Yes, do not merge yet."), kg_said(WH_CLOSE)],
+)
+rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t)))
+expect("... 'yes, do not merge yet' releases nothing (no prompt_id) -> allow", rc, ALLOW, err)
+# replay-blocked mirrors the live hook's hold lifecycle, and judges a baseline no-punt that has no withheld_in
+_rb_spec = importlib.util.spec_from_file_location("replay_blocked_t", ROOT / "scripts" / "replay-blocked.py")
+assert _rb_spec is not None and _rb_spec.loader is not None
+replay_blocked = importlib.util.module_from_spec(_rb_spec)
+sys.modules["replay_blocked_t"] = replay_blocked
+_rb_spec.loader.exec_module(replay_blocked)
+_np_reader = replay_blocked.load(NOPUNT, "nopunt_reader_t")
+t = kg_transcript(
+    "replay-holds.jsonl",
+    [HOLD, kg_said(WH_CLOSE), kg_prompt("<command-name>/clear</command-name>", "p-clear"), kg_said(WH_CLOSE + " ")],
+)
+held = [sorted(w) for _, w, _ in replay_blocked.texts(t, _np_reader)]
+expect_true("replay-blocked: a hold, then /clear drops it, as the live hook does", held == [["merg"], []], str(held))
+_old = type("Baseline", (), {"blocked_backed": staticmethod(lambda text, refused: False)})
+expect_true(
+    "replay-blocked: a baseline no-punt without withheld_in is judged on two arguments",
+    replay_blocked.judge(_old, WH_CLOSE, frozenset({"merg"})) is False,
+    "",
+)
 MENU_OK = "BLOCKED: should I revert #246 (merged after review), or is keeping it merged ok?"
 t = kg_transcript("withheld-menu-ok.jsonl", [kg_prompt("Do not merge without my go-ahead."), kg_said(MENU_OK)])
 rc, err = run_hook(NOPUNT, stop_payload(MENU_OK, transcript_path=str(t), prompt_id=PID))
