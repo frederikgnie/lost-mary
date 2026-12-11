@@ -1046,11 +1046,22 @@ def needs_validation(paths: list[str]) -> list[str]:
     three folders>/scratchpad/`). Trade-off, accepted (review of PR #51): a scratchpad script that the lead runs to
     rewrite project files used to bounce by accident, as "the script was edited and nothing ran"; edits made
     through a shell were never tracked, and the wrapper-script bounces this drops were far more common.
+
+    Nor is Claude Code's own memory folder (`.claude/projects/<project>/memory/*.md`): a memory note opens with
+    YAML frontmatter, so is_prose counts it, but no project check covers it - the lead was bounced for a memory
+    note on 2026-12-11, twice in one session. Markdown only, and only in that layout.
     """
-    return [p for p in paths if not is_prose(p) and not SCRATCH_PATH.search(p.replace("\\", "/"))]
+    return [
+        p
+        for p in paths
+        if not is_prose(p)
+        and not SCRATCH_PATH.search(p.replace("\\", "/"))
+        and not MEMORY_PATH.search(p.replace("\\", "/"))
+    ]
 
 
 SCRATCH_PATH = re.compile(r"(?:^/tmp/|/appdata/local/temp/)claude[^/]*/(?:[^/]+/){1,3}scratchpad/", re.IGNORECASE)
+MEMORY_PATH = re.compile(r"(?:^|/)\.claude/projects/[^/]+/memory/[^/]+\.md$", re.IGNORECASE)
 
 
 def is_prose(path: str) -> bool:
