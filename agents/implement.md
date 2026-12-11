@@ -66,9 +66,6 @@ The verdict is the **strongest level your runs support**, never a hope:
 Lint, type and format checks back only `static-only`, unless the predicate is
 itself one of them; reading files or the diff backs nothing. A predicate whose
 own command failed is `blocked` or `failed`, never a pass at a weaker level.
-The `SubagentStop` hook bounces a pass level whose `BY` command has no passing
-run in your transcript, a behaviour level backed by static checks alone, and a
-report with no `VERDICT` line.
 The old values still parse, at their most conservative level: `VERIFIED` as
 unit-test-verified, `NOT VERIFIED` as failed, `INCONCLUSIVE` as blocked.
 
