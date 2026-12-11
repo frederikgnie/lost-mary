@@ -103,6 +103,8 @@ is *correct*. See [Migration from v1](#migration-from-v1).
 | [`/lost-mary <task>`](skills/lost-mary/SKILL.md) | The operating procedure on one screen: acceptance predicate first, smallest mode, full spawn block, gate on evidence. User-invoked only. |
 | [`/validate [paths]`](skills/validate/SKILL.md) | Lint + typecheck + tests for what changed, commands taken from the project's `CLAUDE.md`, exact results reported. Claude may invoke it itself before declaring something done. |
 | [`/pr [notes]`](skills/pr/SKILL.md) | Push and open a PR with the GitHub account that can push to the repository (personal vs work), passing its token per command - the global `gh` account never changes. User-invoked only. |
+| [`/create-verification-skill [root] [name]`](skills/create-verification-skill/SKILL.md) | Generate a project-local `verify-<name>` skill and feature map from the project's real entry points (console scripts, FastAPI / Flask services, Dash / Streamlit / Panel dashboards), then drive each one - success, error, empty, persistence - and fill the map from what it saw. `scripts/verification-skill.py` is the deterministic half (scan, scaffold, `doctor`, `refresh`); the project gets its own copy. After Lauren Tan's verification-skill-example. |
+| [`/maintain-verification-skill [root]`](skills/maintain-verification-skill/SKILL.md) | Repair drift the project's `verify.py doctor` reports (NEW, GONE, DRIFT, ORPHAN, INCOMPLETE, STALE INSTALL): refresh the map, re-drive what moved, prove it with doctor. |
 | [`/ledger [n]`](skills/ledger/SKILL.md) | Show the ledger's latest entries for the current project on demand - what agents actually edited and ran. Claude may invoke it itself when a report needs checking against the record. |
 | [`global-CLAUDE.md`](global-CLAUDE.md) | ~3 KB of always-on rules, imported by `~/.claude/CLAUDE.md`. |
 | [`capabilities.md`](capabilities.md) | Every runtime field, frontmatter key and file layout the library depends on, how each was verified, and how it degrades. |
@@ -115,9 +117,9 @@ is *correct*. See [Migration from v1](#migration-from-v1).
 ├── global-CLAUDE.md              # always-on rules (imported into ~/.claude/CLAUDE.md)
 ├── capabilities.md               # runtime dependencies + degradation
 ├── agents/       explore.md  implement.md  review.md
-├── skills/       lost-mary/  validate/  pr/  ledger/   (each a SKILL.md)
-├── scripts/      pycheck.py  check-evidence.py  no-ask.py  no-punt.py  friction.py  ledger.py  trail.py  check-spawn.py  permit.py  witness.py  guard-shared-checkouts.py  prune-worktrees.py  inflight.py  pr-state.py  test-scope.py  usage.py  replay-merges.py
-├── tests/        test-hooks.py  test-agents.py  test-skills.py  test-prune-worktrees.py  test-inflight.py  test-test-scope.py  fixtures/pycheck/
+├── skills/       lost-mary/  validate/  pr/  ledger/  create-verification-skill/  maintain-verification-skill/   (each a SKILL.md)
+├── scripts/      pycheck.py  check-evidence.py  no-ask.py  no-punt.py  friction.py  ledger.py  trail.py  check-spawn.py  permit.py  witness.py  guard-shared-checkouts.py  prune-worktrees.py  inflight.py  pr-state.py  test-scope.py  verification-skill.py  usage.py  replay-merges.py
+├── tests/        test-hooks.py  test-agents.py  test-skills.py  test-prune-worktrees.py  test-inflight.py  test-test-scope.py  test-verification-skill.py  fixtures/pycheck/
 ├── evals/        spawn-contract/  no-menu/  no-hand-back/  evidence-in-report/  keep-going/  keep-going/
 ├── .claude-plugin/plugin.json    # makes the repo an eval target (install path unchanged)
 ├── hooks/        hooks.json  run.sh  # the same wiring for the plugin way; run.sh finds a Python that works

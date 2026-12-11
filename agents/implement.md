@@ -47,13 +47,27 @@ CHANGED:    path (+N/-M) - one line per file, tests included
 RAN:        `exact command` -> outcome (e.g. 12 passed; ty: 0 errors; 1 failed: test_x)
 DONE MEANS: <the predicate, restated> -> met | not met | not checked (why)
 RISKS:      what could still be wrong; off-limits files touched: none | list
-VERDICT:    VERIFIED | NOT VERIFIED | INCONCLUSIVE
+VERDICT:    live-verified | unit-test-verified | static-only | blocked | failed
 BY:         `exact command` whose run in this session backs the verdict
 ```
 
-A run the environment blocked (missing dependency, no service, no
-credentials) is `INCONCLUSIVE`, never a pass; a run that failed is
-`NOT VERIFIED`.
+The verdict is the **strongest level your runs support**, never a hope:
+
+- `live-verified` - you drove the entry point itself as a user does (the
+  console script, a request to the running service, the dashboard's callback)
+  and checked what it left behind. A project with `.claude/skills/verify-*/`
+  says how; read its `SKILL.md` and the feature file for what you changed.
+- `unit-test-verified` - tests that exercise the behaviour passed.
+- `static-only` - only lint, type or format checks ran.
+- `blocked` - the environment stopped the check (missing dependency, no
+  service, port taken, no credentials). Never a thinner pass.
+- `failed` - the check ran and the behaviour is wrong.
+
+Lint, type and format checks back only `static-only`, unless the predicate is
+itself one of them; reading files or the diff backs nothing. A predicate whose
+own command failed is `blocked` or `failed`, never a pass at a weaker level.
+The old values still parse, at their most conservative level: `VERIFIED` as
+unit-test-verified, `NOT VERIFIED` as failed, `INCONCLUSIVE` as blocked.
 
 ## Rules
 

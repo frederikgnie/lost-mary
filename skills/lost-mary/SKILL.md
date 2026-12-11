@@ -97,6 +97,10 @@ GOAL / SCOPE / DEPENDS ON:  when they add information beyond the task text
 REPORT:       CHANGED / RAN / DONE MEANS / RISKS / VERDICT + BY
 ```
 
+VERDICT is graded: `live-verified | unit-test-verified | static-only | blocked | failed`
+(`agents/implement.md`). A predicate about what a user sees asks for `live-verified`,
+and the project's `verify-<name>` skill (`/create-verification-skill`) says how to drive it.
+
 Size a brief to one focused change, with its own DONE MEANS - a step toward
 the step-1 predicate - and VALIDATION. Context growth is the risk that
 justifies more agents: each re-sends its whole context every turn, so one

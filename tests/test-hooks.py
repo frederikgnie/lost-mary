@@ -7605,6 +7605,60 @@ rc, err = tc_verdict(
 )
 expect("VERIFIED by `cargo clippy` only for a behaviour claim -> block", rc, BLOCK, err)
 
+# Graded verdicts: the strongest level the runs support; legacy values at their most conservative level.
+expect_true(
+    "legacy verdicts read at their most conservative level",
+    [tc_ce.verdict_level(v) for v in ("VERIFIED", "NOT VERIFIED", "INCONCLUSIVE", "Live_Verified", "type-check-only")]
+    == ["unit-test-verified", "failed", "blocked", "live-verified", "static-only"],
+)
+GV_DRIVE = "uv run eupf forecast --area NL --day 2026-12-10 --out scratch"
+GV_DRIVEN = [*PASSING, *bash(GV_DRIVE, "wrote 4 rows to scratch/forecast_NL_2026-12-10.csv")]
+GV_LINT = [*PASSING, *bash("ruff check src", "All checks passed!"), *bash("ty check src", "All checks passed!")]
+rc, err = tc_verdict(GV_LINT, LINT_REPORT + "\nVERDICT: static-only\nBY: `ruff check src`")
+expect("static-only backed by a passing lint run -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(GV_LINT, TC_REPORT + "\nVERDICT: live-verified\nBY: `ruff check src`; `ty check src`")
+expect("static-only runs claimed as live-verified -> block", rc, BLOCK, err)
+expect_true("... and names static-only as the level they support", "static-only" in err, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + "\nVERDICT: unit-test-verified\nBY: `pytest tests -q`")
+expect("unit-test-verified backed by a passing test run -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(GV_DRIVEN, TC_REPORT + f"\nVERDICT: live-verified\nBY: `{GV_DRIVE}`")
+expect("live-verified by a passing run of the CLI entry point -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + f"\nVERDICT: live-verified\nBY: `{GV_DRIVE}`")
+expect("live-verified whose drive never ran -> block", rc, BLOCK, err)
+# The report says the lint run failed, so rule A (a failure the message hides) is satisfied and the bounce
+# can only come from the verdict rule: a pass level whose BY command last failed.
+rc, err = tc_verdict(
+    [*PASSING, *bash("ruff check src", "Found 2 errors.", ok=False)],
+    TC_REPORT.replace("RAN: ", "RAN: `ruff check src` -> 2 errors; ", 1)
+    + "\nVERDICT: static-only\nBY: `ruff check src`",
+)
+expect("static-only whose lint run failed -> block", rc, BLOCK, err)
+expect_true("... by the verdict rule, naming the BY command's failed run", "its last run failed" in err, err)
+# Built, replayed over 146 real VERDICT reports, and left out (check-evidence.py docstring): a test run claimed
+# as live-verified is not judged (no real report shows the claim), nor a pass beside a failed predicate run.
+rc, err = tc_verdict(PASSING, TC_REPORT + "\nVERDICT: live-verified\nBY: `pytest tests -q`")
+expect("a unit-test run claimed as live-verified is not judged -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + "\nVERDICT: live-ui-verified\nBY: `pytest tests -q`")
+expect("Tan's live-ui-verified is read as live-verified, its BY run passed -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + "\nverdict: Unit-Test-Verified\nBY: `pytest tests -q`")
+expect("a verdict level in mixed case is read -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + "\nVERDICT: blocked\nBY: `uv run eupf ...` could not import dash")
+expect("blocked overstates nothing -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + "\nVERDICT: failed")
+expect("failed overstates nothing -> allow", rc, ALLOW, err)
+rc, err = tc_verdict(PASSING, TC_REPORT + "\n**Verdict:** verified by reading the vendor docs, no run needed")
+expect_true(
+    "a prose verdict in lower case is no legacy VERIFIED: it asks for a VERDICT line, as main does",
+    rc == BLOCK and "ends without a verdict" in err,
+    err,
+)
+rc, err = tc_verdict(PASSING, TC_REPORT)
+expect_true(
+    "a missing VERDICT asks for the graded levels",
+    all(level in err for level in ("live-verified", "unit-test-verified", "static-only", "blocked", "failed")),
+    err,
+)
+
 nuke(SCRATCH)
 
 print()

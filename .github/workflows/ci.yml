@@ -71,6 +71,8 @@ jobs:
         run: python tests/test-inflight.py
       - name: Quick-tier selector picks the tests that cover a change
         run: python tests/test-test-scope.py
+      - name: Verification-skill generator finds entry points and catches map drift
+        run: python tests/test-verification-skill.py
       - name: Correction report finds recurring classes and proposes an enforcer each
         run: python tests/test-corrections.py
       - name: Token usage splits subagents by agent role

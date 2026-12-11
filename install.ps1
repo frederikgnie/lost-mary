@@ -24,7 +24,7 @@ $DriftCount = 0
 $IncompleteCount = 0
 
 # What v2 manages under ~/.claude/agent-library.
-$LibFiles = @('scripts/pycheck.py', 'scripts/check-evidence.py', 'scripts/no-ask.py', 'scripts/no-punt.py', 'scripts/friction.py', 'scripts/ledger.py', 'scripts/trail.py', 'scripts/check-spawn.py', 'scripts/permit.py', 'scripts/witness.py', 'scripts/guard-shared-checkouts.py', 'scripts/prune-worktrees.py', 'scripts/inflight.py', 'scripts/pr-state.py', 'scripts/test-scope.py', 'global-CLAUDE.md', 'capabilities.md')
+$LibFiles = @('scripts/pycheck.py', 'scripts/check-evidence.py', 'scripts/no-ask.py', 'scripts/no-punt.py', 'scripts/friction.py', 'scripts/ledger.py', 'scripts/trail.py', 'scripts/check-spawn.py', 'scripts/permit.py', 'scripts/witness.py', 'scripts/guard-shared-checkouts.py', 'scripts/prune-worktrees.py', 'scripts/inflight.py', 'scripts/pr-state.py', 'scripts/test-scope.py', 'scripts/verification-skill.py', 'global-CLAUDE.md', 'capabilities.md')
 # What v1 installed and v2 no longer ships. Retired by renaming, never deleted.
 # Agent files are retired ONLY when their content is provably v1 (every v1 role
 # referenced the handoff schema); a user's own reviewer.md is left alone.
@@ -470,7 +470,7 @@ if ($IncompleteCount -gt 0) {
     exit 3
 }
 Write-Host "Agents installed in:          $DestAgents  (explore, implement, review)"
-Write-Host "Skills installed in:          $DestSkills  (/lost-mary, /validate, /pr, /ledger)"
+Write-Host "Skills installed in:          $DestSkills  (/lost-mary, /validate, /pr, /ledger, /create-verification-skill, /maintain-verification-skill)"
 Write-Host "Hook scripts + rules in:      $DestLib"
 Write-Host "Operating rules imported by:  $ClaudeMd"
 Write-Host ''

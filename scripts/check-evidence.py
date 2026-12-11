@@ -16,22 +16,33 @@ and the verdict (agents/implement.md). Rules D and E judge the report of ANY
 subagent this hook runs on (the example wiring: `implement|general-purpose`)
 that writes a `VERDICT:` line, whatever its role; rule F is `implement`-only:
 
-  D. `VERDICT: VERIFIED` whose `BY:` names no command, or a command with no
+  D. a pass-level `VERDICT:` whose `BY:` names no command, or a command with no
      successful run in this agent's evidence (the latest matching run decides).
      A `BY:` command is split on `&&` / `;` / `||` into checks, each matched on
      its own (a `cd` part drops out); a call matches when one of its segments
      starts with the same program and carries the check's other core tokens -
      interpreter, launcher, short flags, quoting and directories aside
      (`runs_command`, the one definition no-punt's completion gate imports);
-  E. `VERDICT: VERIFIED` whose `BY:` names only static checks (lint, type
-     check, format check - `ruff`, `ty`, `mypy`, `npm run lint`, `cargo
-     clippy`, `go vet`, ...) while neither the report's nor the brief's
+  E. `live-verified` or `unit-test-verified` (legacy `VERIFIED`) whose `BY:`
+     names only static checks (lint, type check, format check - `ruff`, `ty`,
+     `mypy`, `npm run lint`, `cargo clippy`, `go vet`, ...) while neither the
+     report's nor the brief's
      `DONE MEANS` is itself a static check - those cannot verify behaviour;
   F. an `implement` report with no `VERDICT:` line, when its brief carried the
      contract (`DONE MEANS:` and `VALIDATION:` in the transcript's first user
      record - check-spawn requires both on every implement spawn). A
-     `MISSING: <field>` return is exempt. `NOT VERIFIED` and `INCONCLUSIVE`
-     (an environment-blocked run) always pass: they overstate nothing.
+     `MISSING: <field>` return is exempt.
+
+The verdict is graded (after Lauren Tan's verifier grading): `live-verified`,
+`unit-test-verified`, `static-only` claim a pass and are held to D, and the
+first two to E; `blocked` and `failed` always pass - they overstate nothing.
+Legacy values are read at their most conservative level: VERIFIED as
+unit-test-verified, NOT VERIFIED as failed, INCONCLUSIVE as blocked. Two more
+rules were built and replayed over 146 real VERDICT reports (2026-12-10,
+`scripts/replay-verdicts.py`) and left out: "live-verified needs a BY command
+that drives the product" can only be judged on reports that do not exist yet,
+and "no pass while the predicate's own command last failed" added one bounce,
+a false one (a dry run whose printed plan reads as a failure).
 
 A subagent that edited nothing has nothing to prove under A-C; read-only briefs may quote
 the state of the tests they found. One strike: Claude Code re-invokes the hook
@@ -223,7 +234,35 @@ CONDITIONAL_BEFORE = re.compile(
 
 
 # --- the verdict (agents/implement.md) ------------------------------------------------------
-VERDICT_LINE = re.compile(r"(?m)^[ \t>*_`-]*(?i:verdict)[*_`]*\s*:[*_`\s]*(NOT[ _-]+VERIFIED|VERIFIED|INCONCLUSIVE)\b")
+# Graded verdicts (after Lauren Tan's verifier grading): the strongest level the evidence supports, strongest
+# first. `failed` and `blocked` claim no pass. The legacy values and her spellings are read as the most
+# conservative level they can mean: VERIFIED -> unit-test-verified, NOT VERIFIED -> failed, INCONCLUSIVE ->
+# blocked; live-ui-verified -> live-verified, type-check-only -> static-only, verifier-blocked/-failed.
+LEVELS = ("live-verified", "unit-test-verified", "static-only", "blocked", "failed")
+PASS_LEVELS = frozenset(LEVELS[:3])
+LEVEL_ALIASES = {
+    "verified": "unit-test-verified",
+    "not verified": "failed",
+    "inconclusive": "blocked",
+    "live verified": "live-verified",
+    "live ui verified": "live-verified",
+    "unit test verified": "unit-test-verified",
+    "static only": "static-only",
+    "type check only": "static-only",
+    "blocked": "blocked",
+    "verifier blocked": "blocked",
+    "failed": "failed",
+    "verifier failed": "failed",
+}
+_SEP = r"[ _-]+"
+# The legacy values stay upper case only, exactly as before, so prose like "**Verdict:** verified by reading the
+# docs" is not read as a claim; the hyphenated levels are distinctive enough to read in any case.
+VERDICT_LINE = re.compile(
+    r"(?m)^[ \t>*_`-]*(?i:verdict)[*_`]*\s*:[*_`\s]*("
+    rf"NOT{_SEP}VERIFIED|VERIFIED|INCONCLUSIVE|(?i:LIVE{_SEP}(?:UI{_SEP})?VERIFIED|UNIT{_SEP}TEST{_SEP}VERIFIED"
+    rf"|STATIC{_SEP}ONLY|TYPE{_SEP}CHECK{_SEP}ONLY|(?:VERIFIER{_SEP})?BLOCKED|(?:VERIFIER{_SEP})?FAILED)"
+    r")\b"
+)
 BY_LINE = re.compile(r"(?m)^[ \t>*_`-]*BY[*_`]*\s*:[ \t]*(.+)$")
 DONE_MEANS_LINE = re.compile(r"(?m)^[ \t>*_`-]*DONE MEANS[*_`]*\s*:(.*)$")
 BACKTICK_SPAN = re.compile(r"`([^`\n]+)`")
@@ -885,6 +924,20 @@ def static_predicate(text: str) -> bool:
     return bool(predicate) and static_only(predicate)
 
 
+def verdict_level(raw: str) -> str:
+    """A VERDICT value as one of LEVELS: legacy and alternative spellings at their most conservative level."""
+    return LEVEL_ALIASES.get(" ".join(raw.lower().replace("_", " ").replace("-", " ").split()), "blocked")
+
+
+GRADES = (
+    "  live-verified      - the entry point itself (CLI, endpoint, dashboard) was driven in this session\n"
+    "  unit-test-verified - tests that exercise the behaviour passed\n"
+    "  static-only        - only lint, type or format checks ran\n"
+    "  blocked            - the environment stopped the check (missing dependency, no service, credentials)\n"
+    "  failed             - the check ran and the behaviour is wrong"
+)
+
+
 def decide_verdict(message: str, evidence: Evidence, role: str, briefed: bool, brief: str = "") -> str | None:
     """Block reason for a verdict that overstates what ran (rules D-F), or None.
 
@@ -896,27 +949,27 @@ def decide_verdict(message: str, evidence: Evidence, role: str, briefed: bool, b
         if role.rsplit(":", 1)[-1].lower() == VERDICT_ROLE and briefed and not MISSING_RETURN.search(message):
             return (
                 "Your report ends without a verdict. Close it with two lines:\n"
-                "  VERDICT: VERIFIED | NOT VERIFIED | INCONCLUSIVE\n"
+                "  VERDICT: live-verified | unit-test-verified | static-only | blocked | failed\n"
                 "  BY: <the exact command whose run backs it>\n"
-                "VERIFIED needs a successful run of a check that exercises the behaviour; lint, type and format "
-                "checks alone cannot back it. A run the environment blocked is INCONCLUSIVE, never a pass."
+                f"State the strongest level your runs support:\n{GRADES}\n"
+                "An environment failure is blocked, never a thinner pass."
             )
         return None
-    state = " ".join(found[-1].group(1).upper().replace("_", " ").replace("-", " ").split())
-    if state != "VERIFIED":
+    raw = found[-1].group(1)
+    level = verdict_level(raw)
+    if level not in PASS_LEVELS:
         return None
+    named = f"VERDICT: {raw.strip()}" + (f" (read as {level})" if raw.strip().lower() != level else "")
+    lower = "lower the verdict to the level your runs support (static-only, blocked or failed)"
     by = list(BY_LINE.finditer(message))
     commands = named_commands(by[-1].group(1)) if by else []
     if not commands:
+        return f"{named} names no run. Add `BY: <the exact command whose run backs it>`, or {lower}."
+    if level != "static-only" and static_only(commands) and not (static_predicate(message) or static_predicate(brief)):
         return (
-            "VERDICT: VERIFIED names no run. Add `BY: <the exact command whose run backs it>`, or change the "
-            "verdict to NOT VERIFIED or INCONCLUSIVE."
-        )
-    if static_only(commands) and not (static_predicate(message) or static_predicate(brief)):
-        return (
-            f"VERDICT: VERIFIED rests only on static checks ({'; '.join(commands)}). Lint, type and format checks "
-            "cannot verify behaviour: run the check that exercises it (the tests, the predicate's own command) and "
-            "name that in BY:, or change the verdict to NOT VERIFIED or INCONCLUSIVE."
+            f"{named} rests only on static checks ({'; '.join(commands)}). Lint, type and format checks cannot "
+            "verify behaviour: run the check that exercises it (the tests, the predicate's own command, the entry "
+            f"point itself) and name that in BY:, or {lower}."
         )
     for part in (part for command in commands for part in command_parts(command)):
         matching = [call for call in evidence.calls if runs_command(call.command, part)]
@@ -927,10 +980,7 @@ def decide_verdict(message: str, evidence: Evidence, role: str, briefed: bool, b
             if matching
             else "no run of it is in your transcript."
         )
-        return (
-            f"VERDICT: VERIFIED is backed BY `{part}`, but {why}\n"
-            "Run it now and report what it showed, or change the verdict to NOT VERIFIED or INCONCLUSIVE."
-        )
+        return f"{named} is backed BY `{part}`, but {why}\nRun it now and report what it showed, or {lower}."
     return None
 
 
