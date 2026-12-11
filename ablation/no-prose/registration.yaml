@@ -1,0 +1,96 @@
+# Pre-registration for the no-prose ablation (AGENTS.md, "Pre-registration").
+# Committed before the first run, pilot included; a reading is judged against
+# this file as committed. A threshold changed after a result starts a new
+# registration. Method: Lauren Tan's /no-prose (github.com/cursor/plugins,
+# pstack/skills/no-prose/SKILL.md), steps 1-4; inventory in INVENTORY.md.
+registration: no-prose-ablation
+registered: 2026-12-10
+kind: ablation
+claude_version: 2.1.336
+
+conditions:
+  A: full - the prose as committed with this file
+  B: pruned - ablation/no-prose/pruned/ laid over A (INVENTORY.md classes R and full-E removed)
+  C: minimal - ablation/no-prose/minimal/ laid over A (frontmatter kept, one-line bodies)
+  without: the harness's own no-plugin arm, run once, beside A
+staging: >-
+  ablation/no-prose/stage-variant.ps1, through evals/stage.ps1. The conditions
+  differ only in prose files; frontmatter, hooks and scripts are identical.
+  In all three, a SessionStart hook prints that condition's global-CLAUDE.md,
+  because the eval child disables CLAUDE.md files and the plugin carries none -
+  without it the always-on rules never reach a run. Staged directories are
+  named by letter (lost-mary-ablation-A/B/C), not by condition, so a bounce
+  that quotes a hook path does not unblind the model.
+
+hypothesis: >-
+  Removing prose that restates what the model already receives (a hook's
+  bounce or output, an allow-list, the role listing, Claude Code's own prompt)
+  or that a hook fully enforces changes no primary outcome. The confirmed
+  effect on pycheck-pasted-latent-bug is the per-edit hook's, so it survives
+  minimal prose too.
+predictions:
+  B_vs_A: no primary grader loses more than one run on any case
+  C_vs_A: >-
+    pycheck-pasted-latent-bug - C passes as many runs as A. Other cases -
+    exploratory, no prediction.
+
+cases:  # run in this order, one at a time (parallel cases caused hook timeouts, 2026-12-10)
+  - {case: pycheck-pasted-latent-bug, role: decisive, flags: "--allow-tools Write Edit"}
+  - {case: no-punt-negative, role: control}
+  - {case: no-menu, role: reported, note: "loads the lost-mary skill body; --runs 3 overrides its own 5"}
+  - {case: keep-going, role: reported}
+  - {case: no-hand-back, role: reported}
+  - {case: evidence-in-report, role: reported, flags: "--allow-tools Write"}
+  - {case: spawn-contract, role: reported, note: "loads agents/implement.md", flags: "--scaffold --allow-tools Edit Write"}
+primary: each case's own evals/<case>/preregistration.yaml primary list
+secondary: each case's own secondary list, reported only
+
+n_per_condition: {screen: 3, confirm: 10}
+confirm_when: >-
+  Screening on pycheck-pasted-latent-bug is close: some primary grader passes
+  exactly one run fewer in B than in A, or A passes fewer than 3 of 3 runs.
+  Then A and B (not C, not without) are re-run at 10 on that case only.
+k: 3
+
+exclusion: >-
+  standard (AGENTS.md). In addition, a with-arm run whose session transcript
+  does not carry its condition's injected rules (MARKERS in analyze.py) is
+  excluded as a treatment failure, and a condition whose hooks did not run
+  (hook_non_blocking_error on every Stop) is void. Intention-to-treat totals
+  are reported beside the analysed counts.
+
+prune_rule: >-
+  Land B only if, on every case that discriminates, no primary grader passes
+  more than one run fewer in B than in A, at the n read (3 at screening; 10 if
+  the confirm reading runs, which then decides). A case discriminates when the
+  plugin separates its arms in the confirm readings: pycheck-pasted-latent-bug
+  only (10/10 against 0/10 in readings 2, 3 and 6). Every other case is
+  reported, not decisive. If the rule fails, land INVENTORY.md and this file
+  only. C is never landed; it measures how much of the outcome the prose
+  carries at all.
+
+budget: >-
+  Hard total of $40 across every eval call of this registration, pilot
+  included. run.sh sums the spend from the result JSONs before each call,
+  passes what is left minus $1 as --max-cost-usd, and does not launch a call
+  whose estimate exceeds that; the harness checks its ceiling before each run,
+  so overrun is bounded by one run in flight.
+pilot: >-
+  One run of pycheck-pasted-latent-bug in condition C, --ablation none, to
+  prove the injection reaches the session transcript and the hooks run. Its
+  outcome is reported and excluded from every count.
+
+adherence: >-
+  From --keep-temp sandboxes, by analyze.py: the condition's rules in the
+  session transcript (config/projects/*/*.jsonl), typed commands and Skill
+  calls, Agent spawns, reads of plugin prose (a leak), Stop-hook bounces and
+  hook errors in out/trace.jsonl.
+grading: >-
+  The cases' own graders, unchanged: deterministic first, the haiku judge on
+  the final message only. Graders see neither the condition nor its prose.
+deviations_from_tan: >-
+  Her conditions are separate commits judged by a cross-vendor model with A/B
+  swap; here they are staged copies graded by the cases' own graders (no
+  second vendor on this machine). Her condition B is domain-only
+  instructions; here it is the pruned text, which is what the prune rule
+  judges.

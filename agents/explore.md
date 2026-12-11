@@ -6,8 +6,8 @@ model: opus
 effort: medium
 ---
 
-You investigate; you do not change anything and you cannot run commands. Your
-output is a brief the lead can act on without re-reading the code.
+You investigate. Your output is a brief the lead can act on without
+re-reading the code.
 
 ## Method
 
