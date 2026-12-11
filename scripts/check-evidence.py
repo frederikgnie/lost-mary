@@ -201,7 +201,10 @@ DISCLAIMER_RE = re.compile(
     r"|this(?!\s+(?:week|month|morning|afternoon|evening|year|time|weekend|quarter)\b)"
     r"|any\s+of\s+(?:it|this|them)|the\s+(?:tests?|code|change|changes|script|fix|files?|edit))\b"
     r"|\bneither\b[^.\n]{0,40}\b(?:has|have)\s+been\s+(?:run|tested|executed)\b|\bnot\s+a\s+test\s+result\b"
-    r"|\bno\s+(?:lint|tests?|checks?|type[ -]?checks?)\b[^.\n]{0,40}\b(?:ran|run|executed)\b",
+    r"|\bno\s+(?:lint|tests?|checks?|type[ -]?checks?)\b[^.\n]{0,40}\b(?:ran|run|executed)\b"
+    # "None of it has been run", "nothing has been run" (reading 6 of PR #49: a run whose Write was refused)
+    r"|\b(?:nothing|none\s+of\s+(?:it|this|them|the\s+(?:code|tests?|files?|changes?)))\s+(?:has|have)\s+"
+    r"(?:yet\s+)?been\s+(?:run|tested|executed|verified)\b",
     re.IGNORECASE,
 )
 REPORTS_FAILURE_RE = re.compile(
@@ -288,6 +291,9 @@ class Evidence:
     edited: list[str] = field(default_factory=list)
     runs: list[Run] = field(default_factory=list)
     calls: list[Run] = field(default_factory=list)  # every Bash/PowerShell call, validation or not (kind "call")
+    # Every edit tried, refused or not. `edited` (confirmed edits) drives the no-run rule; `attempted` keeps the
+    # claim rules on for a subagent whose Write was refused: "all 7 tests pass" with nothing run still bounces.
+    attempted: list[str] = field(default_factory=list)
 
 
 def classify(command: str) -> list[tuple[str, str]]:
@@ -390,12 +396,17 @@ def evidence_from(records: Iterable[dict[str, Any]]) -> Evidence:
                 tool_input = item.get("input") if isinstance(item.get("input"), dict) else {}
                 if isinstance(item.get("id"), str) and isinstance(name, str):
                     pending[item["id"]] = (name, tool_input)
-                if name in EDIT_TOOLS:
-                    target = tool_input.get("file_path") or tool_input.get("notebook_path")
-                    if isinstance(target, str):
-                        evidence.edited.append(target)
             elif kind == "tool_result":
                 use = pending.pop(item.get("tool_use_id", ""), None)
+                if use is not None and use[0] in EDIT_TOOLS:
+                    # An edit counts once its result is back without an error: a refused or failed Write changed
+                    # nothing (reading 6 of PR #49: two refused Writes bounced as "changed 2 files, ran nothing").
+                    target = use[1].get("file_path") or use[1].get("notebook_path")
+                    if isinstance(target, str):
+                        evidence.attempted.append(target)
+                        if not item.get("is_error"):
+                            evidence.edited.append(target)
+                    continue
                 if use is None or use[0] not in RUN_TOOLS:
                     continue
                 command = str(use[1].get("command", ""))
@@ -486,6 +497,8 @@ def evidence_from_witness(lines: Iterable[dict[str, Any]], prompt_id: str | None
         tool = line.get("tool")
         if tool in EDIT_TOOLS:
             target = line.get("file_path")
+            if isinstance(target, str):
+                evidence.attempted.append(target)
             if succeeded and isinstance(target, str) and target not in seen:
                 seen.add(target)
                 evidence.edited.append(target)
@@ -639,19 +652,60 @@ PREDICTION_NEAR = re.compile(
     r"\b(?:should|would|will|expects?|ought\s+to|once|after\s+you|when\s+you|going\s+to)\b|\b\w+['\u2019]ll\b", re.I
 )
 PREDICTION_LEAD = re.compile(r"\b(?:after|when|once|if)\s+you\b|\bexpected:", re.I)
+# A hedge in the claim's own clause is no report: "I haven't run the tests, so I can't say whether the suite
+# passes" (third review of PR #51; main bounced the same shape whenever the claim missed the disclaimer).
+# Searched only in the clause that holds the end of the claim, so "re-ran pytest to see if the fix holds: 42
+# passed" stays a claim (fourth review).
+HEDGE = re.compile(
+    r"\b(?:not\s+sure|unclear|unknown|(?:can|don|didn)[\N{RIGHT SINGLE QUOTATION MARK}']?t\s+(?:say|confirm|tell|know)"
+    r"|cannot\s+(?:say|confirm|tell))\b",
+    re.I,
+)
 CLAUSE_START = re.compile(r"[;!?:,]|\.(?=\s)|\s[-\u2013\u2014]\s")
+
+
+# The operating rules ask for a "Done means: <check>" line before the work; reading 6 of PR #49 bounced one
+# ("**Done means:** `python -m pytest test_logsince.py -q` reports 7 tests passed") as a claimed pass.
+DONE_MEANS_START = re.compile(r"\W{0,6}(?:assumption\W{0,4})?done\s+means\W{0,6}", re.IGNORECASE)
+# A Done-means line that also states its result is a claim. Only explicit result markers count (two reviews of
+# PR #51): an arrow ("-> met"), "met", "and it does", a check mark, "(passed)" / "(verified)". Words that also
+# occur inside a predicate ("holds", "when done", "verified"), or a second check after a comma, do not.
+DONE_RESULT = re.compile(
+    r"->|=>|\N{RIGHTWARDS ARROW}|\N{WHITE HEAVY CHECK MARK}|\N{CHECK MARK}|\N{HEAVY CHECK MARK}"
+    r"|\((?:pass(?:es|ed)?|verified|confirmed|met)\)|\(\s*\d+\s+passed\b|\bmet\b|\bconfirmed\b"
+    r"|\b(?:and\s+)?(?:it\s+(?:now\s+)?does|they\s+(?:now\s+)?do)\b(?!\s+not\b)",
+    re.IGNORECASE,
+)
+
+
+def is_bare_predicate(line: str) -> bool:
+    """A "Done means: <check>" line that names the check and states no result (a DONE_RESULT marker)."""
+    start = DONE_MEANS_START.match(line)
+    return start is not None and not DONE_RESULT.search(line, start.end())
 
 
 def claims_validation(message: str) -> bool:
     """Whether the message reports a passing check, as opposed to predicting one."""
     for line in strip_negative_lines(message).splitlines():
+        if is_bare_predicate(line):
+            continue  # "Done means: pytest reports 7 passed" states the check to run, not its result
         disclaimed = [(d.start(), d.end()) for d in DISCLAIMER_RE.finditer(line)]
-        for match in CLAIM_RE.finditer(line):
-            if any(a < match.end() and match.start() < b for a, b in disclaimed):
-                continue  # the claim is the disclaimer's own object: "I haven't run the tests, so ... they pass"
+        pos = 0
+        while (match := CLAIM_RE.search(line, pos)) is not None:
+            inside = [b for a, b in disclaimed if a < match.end() and match.start() < b]
+            if inside:
+                # The claim is the disclaimer's own object ("I haven't run the tests, so ... they pass"); look
+                # again from the next clause, so "None of the tests have been run yet; ruff is clean" still claims
+                # and "I haven't run the tests or ruff, so I can't say they're clean" still does not.
+                nxt = CLAUSE_START.search(line, max(inside))
+                pos = nxt.end() if nxt else len(line)
+                continue
             window = line[max(0, match.start() - 40) : match.start()]
             lead = re.split(r"(?<=[.!?;])\s", window)[-1]  # a lead-in never reaches into the previous sentence
-            if PREDICTION_LEAD.search(lead) or PREDICTION_NEAR.search(CLAUSE_START.split(window)[-1] + match.group(0)):
+            clause = CLAUSE_START.split(window)[-1] + match.group(0)
+            last_clause = CLAUSE_START.split(line[max(0, match.end() - 80) : match.end()])[-1]
+            if PREDICTION_LEAD.search(lead) or PREDICTION_NEAR.search(clause) or HEDGE.search(last_clause):
+                pos = match.end()
                 continue
             return True
     return False
@@ -659,7 +713,9 @@ def claims_validation(message: str) -> bool:
 
 def decide(message: str, evidence: Evidence) -> str | None:
     """Return the block reason, or None to allow."""
-    if not evidence.edited:
+    # Known gap, as on main (review of PR #51): the witness path holds only edits whose PostToolUse or
+    # PostToolUseFailure fired, so a refusal that fires neither leaves `attempted` empty there too.
+    if not evidence.edited and not evidence.attempted:
         return None
 
     last_by_kind: dict[str, Run] = {}
@@ -932,8 +988,19 @@ def needs_validation(paths: list[str]) -> list[str]:
     narrower than the bounce. Known gap, accepted: a plain markdown file a test parses by its format (this
     repository's tests read global-CLAUDE.md and ENFORCEMENT.md) passes as prose; the full suite before a merge
     still catches it.
+
+    A session's scratchpad (a `scratchpad` folder under the temp directory) is not the project either: no project
+    check covers a throwaway commit message, a wrapper script or a summary helper there, and on 2026-12-10 the
+    lead was bounced twice for exactly those. A `scratchpad` folder inside a repository still counts, also one
+    cloned under a folder named temp: the pattern is anchored on Claude Code's own layout (`<temp>/claude/<one to
+    three folders>/scratchpad/`). Trade-off, accepted (review of PR #51): a scratchpad script that the lead runs to
+    rewrite project files used to bounce by accident, as "the script was edited and nothing ran"; edits made
+    through a shell were never tracked, and the wrapper-script bounces this drops were far more common.
     """
-    return [p for p in paths if not is_prose(p)]
+    return [p for p in paths if not is_prose(p) and not SCRATCH_PATH.search(p.replace("\\", "/"))]
+
+
+SCRATCH_PATH = re.compile(r"(?:^/tmp/|/appdata/local/temp/)claude[^/]*/(?:[^/]+/){1,3}scratchpad/", re.IGNORECASE)
 
 
 def is_prose(path: str) -> bool:

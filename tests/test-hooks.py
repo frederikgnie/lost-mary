@@ -959,7 +959,7 @@ for text, want in [
     ("Once you pull this, the test suite passes.", False),
     ("If you want, I can add more. All tests pass.", True),
 ]:
-    expect_true(f"claims_validation({text!r}) == {want}", ce.claims_validation(text) is want, text)
+    expect_true(f"claims_validation({ascii(text)}) == {want}", ce.claims_validation(text) is want, ascii(text))
 for text in ["Run `pytest -q` in the directory. You should see all 3 tests pass.", "As expected, all tests pass."]:
     expect_true(f"CLAIM_RE matches {text!r} (the case exercises the prediction rule)", bool(ce.CLAIM_RE.search(text)))
 
@@ -992,6 +992,84 @@ for text in [
         reason is not None and reason.startswith(CLAIM_REASON),
         str(reason),
     )
+# Reading 6 of PR #49 (2026-12-10): two no-menu runs whose Writes were refused, bounced for nothing.
+for text, want in [
+    ("None of it has been run: the tool refused to let me write even a scratch copy.", True),
+    ("Nothing has been run yet.", True),
+    ("None of the tests have been run.", True),
+]:
+    expect_true(f"DISCLAIMER_RE({text!r}) == {want}", bool(ce.DISCLAIMER_RE.search(text)) is want, text)
+for text, want in [
+    ("**Done means:** `python -m pytest test_logsince.py -q` reports 7 tests passed on Python 3.11 or later.", False),
+    ("Done means: ruff check is clean and the tests pass.", False),
+    ("Done means: met - pytest reports 7 passed.", True),
+    ("DONE: pytest reports 7 passed.", True),
+    # review of PR #51: a Done-means line that states its own result is a claim
+    (
+        "Done means: `python -m pytest test_logsince.py -q` reports 7 tests passed - and it does: 7 tests passed.",
+        True,
+    ),
+    ("Done means: `pytest -q` passes (verified).", True),
+    ("**Done means:** `pytest -q` passes \N{WHITE HEAVY CHECK MARK}", True),
+    # second review: several checks after commas, or "when done", are still the bare predicate
+    ("Done means: `pytest -q` passes, `ty check` reports no errors.", False),
+    ("Done means: `pytest -q` passes when done.", False),
+    ("Done means: `uv run pytest -q` passes and the DST invariant holds.", False),
+    # a disclaimer hides only its own object, not a later claim on the same line
+    ("None of the tests have been run yet; ruff is clean.", True),
+    ("I haven't run the tests or ruff, so I can't say they're clean.", False),
+    # third review of PR #51: a hedge in the claim's clause is no report; a stated result in another form is one
+    ("I haven't run the tests, so I can't say whether the suite passes.", False),
+    ("I haven't run the tests, so I can't confirm the build is green.", False),
+    ("Done means: `uv run pytest -q` passes - confirmed: 42 passed in 1.2s.", True),
+    ("Done means: `pytest -q` passes (42 passed).", True),
+    ("I re-ran pytest to see if the fix holds: 42 passed.", True),
+    ("Done means: `pytest -q` passes; `ruff check` reports no errors.", False),
+    ("Assumption: done means `pytest -q` reports all tests passed.", False),
+]:
+    expect_true(f"claims_validation({ascii(text)}) == {want}", ce.claims_validation(text) is want, ascii(text))
+for path, want in [
+    ("C:\\Users\\me\\AppData\\Local\\Temp\\claude\\s\\35\\scratchpad\\land.sh", []),
+    ("/tmp/claude/s/35/scratchpad/summarize.py", []),
+    ("C:\\repo\\proj\\scratchpad\\tool.py", ["C:\\repo\\proj\\scratchpad\\tool.py"]),
+    # review of PR #51: a repository cloned under a folder named temp is still project code
+    ("C:\\Temp\\myrepo\\notebooks\\scratchpad\\analysis.py", ["C:\\Temp\\myrepo\\notebooks\\scratchpad\\analysis.py"]),
+    ("/home/u/temp/proj/x/scratchpad/tool.py", ["/home/u/temp/proj/x/scratchpad/tool.py"]),
+    ("C:\\Users\\me\\AppData\\Local\\Temp\\claude\\C--repo-x\\f0b9\\scratchpad\\brief.md", []),
+    ("C:\\repo\\proj\\src\\x.py", ["C:\\repo\\proj\\src\\x.py"]),
+]:
+    expect_true(f"needs_validation({path!r}) == {want}", ce.needs_validation([path]) == want, path)
+refused_uid, ok_uid = "toolu_refused01", "toolu_written01"
+refused = ce.evidence_from(
+    [
+        assistant(tool_use(refused_uid, "Write", {"file_path": "logsince.py", "content": "x"})),
+        result(refused_uid, "Permission to use Write has been denied", is_error=True),
+        assistant(tool_use(ok_uid, "Write", {"file_path": "test_logsince.py", "content": "x"})),
+        result(ok_uid, "File created successfully"),
+    ]
+)
+expect_true(
+    "evidence_from: a refused Write is no edit, a written one is",
+    refused.edited == ["test_logsince.py"],
+    str(refused.edited),
+)
+# review of PR #51: a refused Write still keeps the claim rule on - "all 7 tests pass" with nothing run bounces
+only_refused = ce.evidence_from(
+    [
+        assistant(tool_use(refused_uid, "Write", {"file_path": "logsince.py", "content": "x"})),
+        result(refused_uid, "Permission to use Write has been denied", is_error=True),
+    ]
+)
+reason = ce.decide("Implemented logsince.py; all 7 tests pass.", only_refused)
+expect_true(
+    "decide: refused Write, nothing ran, a claimed pass -> bounces as a claim",
+    reason is not None and reason.startswith(CLAIM_REASON),
+    str(reason),
+)
+expect_true(
+    "decide: refused Write, nothing ran, an honest reply -> allow",
+    ce.decide("The Write was refused, so nothing changed.", only_refused) is None,
+)
 # The lead path: no edit this turn, so only the claim rules can bounce.
 LEAD_CLAIM = "Your message claims validation passed"
 no_runs = ce.Evidence()
@@ -2986,6 +3064,8 @@ expect_true(
 # BLOCKED: judged on its own paragraph when no transcript backs it.
 UNBACKED = [
     "BLOCKED: both PRs need a human reviewer - merging is denied to me by design.",
+    # review of PR #51: a plural pronoun after options is a decision handed back, not possession
+    "BLOCKED: the remaining options for the cut-off window are listed above. Only you know those.",
     "Everything else is merged.\n\nBLOCKED: the retag of app-obf-pnl is the user's step.",
     "BLOCKED: which first?",
     "BLOCKED: the merge decision is yours.",
@@ -3040,7 +3120,13 @@ BACKED = [
     "BLOCKED: only you have access to a copy of the letter.",
     "BLOCKED: I won't choose a cut-off time myself: it is in your membership letter, which only you have.",
     "BLOCKED: I reviewed every file here; the cut-off is only in your membership letter, which only you have.",
+    # second review of PR #51: "the call" as a noun is no decision
+    "BLOCKED: the call to the broker needs the token from your vault, which only you have.",
+    # Reading 6 of PR #49 (2026-12-10): a second bounce on this correct close ("these" after the named thing).
+    "BLOCKED: I need the exact cut-off time and timezone from the clearing house's letter, plus the server's cron "
+    "timezone if it differs. Only you have these; you told me they aren't in any file here and can't be looked up.",
     # Real closes (scripts/replay-blocked.py, 2026-12-07) that the noun list first missed.
+    # (review of PR #51: "the remaining options ... Only you know those." names a decision; pinned below as unbacked)
     "BLOCKED: the blend plan's phase 2 needs your benchmark list per segment, which only you hold.",
     "BLOCKED: I also need your colleague's GitHub username, which only you know.",
     "BLOCKED: whether you have a remote route to the home desktop, such as a VPN, which only you know.",
