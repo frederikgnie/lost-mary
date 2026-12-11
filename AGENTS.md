@@ -444,8 +444,13 @@ same for no-punt's `BLOCKED:` gate: every recorded `BLOCKED:` close (and,
 with `--extra`, eval traces - a `--keep-temp` reading leaves them at
 `%TEMP%/claude-eval-*/out/trace.jsonl`) judged on its paragraph by this checkout and the
 baseline, each differing verdict printed with its paragraph. Re-run it after
-changing USER_HELD or the possession check; four review rounds of PR #48
-invented wordings both ways, the replay showed what models actually write.
+changing USER_HELD, the possession check or the withheld-action check; four review
+rounds of PR #48 invented wordings both ways, the replay showed what models actually
+write. It also reads each session's own prompts, so a close on an action the user
+withheld ("do not merge without my go-ahead") is judged as the live hook judges it;
+the first run with that (2026-12-11, 4,347 closes) let 30 correct closes through,
+none newly bounced, after it had caught three wrong passes (a revert-or-keep menu,
+reconciliation figures read as spend).
 `python scripts/replay-evidence.py [--baseline REF] [--extra GLOB]` does the
 same for check-evidence's message rules: every recorded check-evidence
 bounce, its reply judged by this checkout and the baseline on the "ran no

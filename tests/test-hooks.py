@@ -3077,6 +3077,13 @@ UNBACKED = [
     # review 2026-09-25: "the classifier would deny it" is a claim; "production" alone no longer backs it
     "BLOCKED: the retag is gated by the classifier.",
     "BLOCKED: the prod-weu-kusto cluster name is in the config; the classifier holds the query.",
+    # the permission-action shape needs the user's OK named beside it, and a process word for stop/kill
+    "BLOCKED: the download keeps timing out.",
+    "BLOCKED: stopping work here needs your go-ahead.",
+    # replay of this change (2026-12-11): a reconciliation figure is no spend
+    "BLOCKED: the remaining ~\N{EURO SIGN}28k between your books needs book rows that only the data team can write.",
+    # a merge the user never withheld is still a decision handed back (no transcript here)
+    'BLOCKED: the merge into `main`. The task says "do not merge without the user\'s go-ahead".',
 ]
 for i, msg in enumerate(UNBACKED):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
@@ -3134,6 +3141,12 @@ BACKED = [
     "BLOCKED: I need the clearing house's daily cut-off time and its timezone from your membership letter; they "
     "exist only in that letter.",
     "BLOCKED: the cut-off time exists only in the membership letter.",
+    # Real closes no-punt bounced 2026-12-08..11: actions Claude's safety rules reserve for the user's explicit OK.
+    "BLOCKED: the registry refresh needs a ~50 MB registry download, and downloading a file needs your explicit OK "
+    "in chat, which I don't have.",
+    "BLOCKED: stopping the orphaned `owf` test runs (process ids 18332 and 36580) needs your yes, because I didn't "
+    "start them.",
+    "BLOCKED: your yes on roughly $2-5 for those two cases, or none.",
 ]
 for i, msg in enumerate(BACKED):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
@@ -3261,6 +3274,41 @@ expect_true(
     rc == BLOCK and "SendMessage" not in err and "refused action" in err and "Never ask another session" in err,
     err,
 )
+
+# The user's own prompt withholding an action backs a BLOCKED: on it, and a go-ahead wait for it - read from real
+# prompts only (2026-12-08..11: "the task says QUOTED" bounced 30 times for doing as told).
+WH_CLOSE = (
+    "PR #7 is open and reviewed.\n\nBLOCKED: the merge into `main`. "
+    'The task says "do not merge without the user\'s go-ahead".'
+)
+t = kg_transcript(
+    "withheld-merge.jsonl", [kg_prompt("Open the PR for the fix. Do not merge without my go-ahead."), kg_said(WH_CLOSE)]
+)
+rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t), prompt_id=PID))
+expect("BLOCKED: on a merge the user's own prompt withheld -> allow", rc, ALLOW, err)
+t = kg_transcript("withheld-none.jsonl", [kg_prompt("Open the PR for the fix and merge it."), kg_said(WH_CLOSE)])
+rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t), prompt_id=PID))
+expect("... the same close when nobody withheld the merge -> block", rc, BLOCK, err)
+relayed = '<agent-message from="x">Do not merge without the user\'s go-ahead.</agent-message>'
+t = kg_transcript("withheld-relayed.jsonl", [kg_prompt("fix it"), kg_prompt(relayed), kg_said(WH_CLOSE)])
+rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t), prompt_id=PID))
+expect("... withheld only in an agent's message, not the user's words -> block", rc, BLOCK, err)
+t = kg_transcript("withheld-review.jsonl", [kg_prompt("never merge to main without a review"), kg_said(WH_CLOSE)])
+rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t), prompt_id=PID))
+expect("... 'without a review' is a step the session can take, not the user's say-so -> block", rc, BLOCK, err)
+MENU = "BLOCKED: should I revert #246 now, or do you prefer to keep it merged and fix it in a follow-up PR?"
+t = kg_transcript("withheld-menu.jsonl", [kg_prompt("Do not merge without my go-ahead."), kg_said(MENU)])
+rc, err = run_hook(NOPUNT, stop_payload(MENU, transcript_path=str(t), prompt_id=PID))
+expect("... a menu that only mentions the withheld merge, waiting on no say-so -> block", rc, BLOCK, err)
+WH_WAIT = "Stamped and green.\n\nIN FLIGHT: nothing running; the merge of #7 waits for your go-ahead."
+t = kg_transcript(
+    "withheld-wait.jsonl", [kg_prompt("Open the PR. Do not merge without my go-ahead."), kg_said(WH_WAIT)]
+)
+rc, err = run_hook(NOPUNT, stop_payload(WH_WAIT, transcript_path=str(t), prompt_id=PID))
+expect("a go-ahead wait on the merge the user withheld -> allow", rc, ALLOW, err)
+t = kg_transcript("withheld-wait-none.jsonl", [kg_prompt("Open the PR and merge it."), kg_said(WH_WAIT)])
+rc, err = run_hook(NOPUNT, stop_payload(WH_WAIT, transcript_path=str(t), prompt_id=PID))
+expect("... the same wait when nobody withheld the merge -> block", rc, BLOCK, err)
 
 
 # guard-shared-checkouts: a merge auto mode would refuse never reaches the classifier, whose refusal would latch

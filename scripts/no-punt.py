@@ -244,6 +244,15 @@ HELD_THING = (
     r"|times?|addresses?|ids?|cut[- ]?offs?|deadlines?|windows?|cop(?:y|ies)|lists?|names?|usernames?|codes?"
     r"|routes?|vpns?|hosts?|urls?|links?|paths?|data)"
 )
+PERMISSION_ACTION = (
+    r"(?:download\w*|send(?:ing)?\s+(?:an?\s+|the\s+)?(?:e-?mail|message|invite)\w*|post(?:ing)?\b|publish\w*"
+    r"|purchas\w*|buy(?:ing)?|(?:stop|kill)\w*\s+(?:\w+\s+){0,4}?(?:process\w*|runs?|jobs?|servers?|pids?|tasks?))"
+)
+AMOUNT = r"(?:(?:\$|\N{EURO SIGN}|\N{POUND SIGN})\s?\d|\b\d+(?:[.,]\d+)?\s?(?:usd|eur|dkk|gbp)\b)"
+SPEND = (
+    r"(?:costs?|spend\w*|pay\w*|buy\w*|purchas\w*|price\w*|charg\w*|bill\w*|more|extra|your\s+(?:ok|okay|yes|approval))"
+)
+EXPLICIT_OK = r"(?:your\s+(?:explicit\s+)?|explicit\s+)(?:ok|okay|yes|approval|permission|go-?ahead|consent)"
 USER_HELD = re.compile(
     r"\b(?:credentials?|passwords?|passphrases?|secrets?|tokens?|api[ -]?keys?|ssh[ -]?keys?|log(?:ged)?[ -]?in"
     r"|login|sign(?:ed)?[ -]?in|sso|mfa|2fa|consent|elevat\w*|uac|administrator|admin\s+(?:rights|prompt|shell|console)"
@@ -252,7 +261,32 @@ USER_HELD = re.compile(
     r"|drop(?:s|ping)?\s+(?:the\s+)?(?:table|database|schema)|history\s+rewrite|rewrit\w+\s+history|force[- ]push\w*"
     r"|" + PROD_WRITE + r"\b[^.\n]{0,40}\b(?:production|prod|live)"
     r"|(?:production|prod|live)\b[^.\n]{0,40}\b(?:" + PROD_WRITE[3:-1] + r"|roles?|sites?|databases?|db|trading)"
-    r"|customer[- ]facing)\b",
+    r"|customer[- ]facing)\b"
+    # Actions Claude's own safety rules reserve for the user's explicit OK in chat - a download, a message sent or
+    # posted, a purchase, stopping a process this session did not start - named beside that OK, and an amount of
+    # money. Read off real BLOCKED: closes no-punt bounced (2026-12-08..11): "downloading a file needs your explicit
+    # OK in chat", "stopping the orphaned test runs needs your yes, because I didn't start them", "your yes on
+    # roughly $2-5". The OK has to be named: "the download keeps timing out" backs nothing.
+    r"|\b"
+    + PERMISSION_ACTION
+    + r"\b[^.\n]{0,80}\b"
+    + EXPLICIT_OK
+    + r"|\b"
+    + EXPLICIT_OK
+    + r"\b[^.\n]{0,40}\b(?:to\s+)?"
+    + PERMISSION_ACTION
+    + r"|\b(?:didn'?t|did\s+not|never)\s+start(?:ed)?\s+(?:it|them|those|these)\b"
+    # an amount only as spend: "costs about $58 more", "buying ... for EUR 160", "your yes on roughly $2-5" - not
+    # "the remaining ~EUR 28k between your books", a figure in a reconciliation (replay of this change, 2026-12-11)
+    + r"|\b"
+    + SPEND
+    + r"\b[^.\n]{0,40}?"
+    + AMOUNT
+    + r"|"
+    + AMOUNT
+    + r"[^.\n]{0,40}?\b"
+    + SPEND
+    + r"\b",
     re.IGNORECASE,
 )
 # A thing only the user holds, named as theirs: "the time from the letter, which only you have", "Only you have
@@ -322,6 +356,63 @@ USER_POSSESSES = re.compile(
     + CLAUSE_ENDS,
     re.IGNORECASE,
 )
+# An action the user's own words withhold until they say so: "do not merge without my go-ahead", "don't push
+# until I've looked", "ask me before deploying". A BLOCKED: that names such an action - or a go-ahead wait for it
+# - is what the user asked for, not a hand-back: "the task says QUOTED" was bounced 30 times in three days
+# (2026-12-08..11) for doing as told. Read from the session's real prompts only - never an agent's message, a
+# task notification or pasted text - so a reply cannot back itself by quoting an instruction nobody gave.
+WITHHELD_ACTION = r"(merg|push|deploy|download|send|post|publish|delet|releas|archiv|retag|spend|buy|purchas)"
+# ... and the condition is the user's own say-so, not a step the session can take ("without a review" is not).
+USERS_SAY_SO = (
+    r"(?:without\s+(?:my|the\s+user'?s|your|explicit)\s+(?:explicit\s+)?(?:go-?ahead|ok|okay|approval|yes|say-?so"
+    r"|sign-?off|permission|consent)|(?:until|unless|before)\s+(?:I|the\s+user|you\s+hear\s+from\s+me)\b)"
+)
+WITHHOLDS = re.compile(
+    r"\b(?:do\s+not|don'?t|never|not\s+to)\b[^.\n]{0,30}?\b"
+    + WITHHELD_ACTION
+    + r"\w*\b[^.\n]{0,80}?\b"
+    + USERS_SAY_SO
+    + r"|\bask\s+(?:me\s+)?(?:first\s+)?before\s+(?:\w+\s+){0,2}?"
+    + WITHHELD_ACTION
+    + r"|\bwait\s+for\s+my\s+(?:go-?ahead|ok|okay|approval|yes)\b[^.\n]{0,40}?\b"
+    + WITHHELD_ACTION,
+    re.IGNORECASE,
+)
+NOT_THE_USER = (
+    "<agent-message",
+    "<task-notification",
+    "[SYSTEM NOTIFICATION",
+    "<side-sessions-event",
+    "<ci-monitor-event",
+    "Another Claude session sent a message",
+    "[Subagent hand-back]",
+)
+PASTED = re.compile(r"<pasted_content[^>]*>.*?</pasted_content[^>]*>", re.DOTALL)
+
+
+def withheld_in(record: dict[str, Any]) -> set[str]:
+    """The action stems a real prompt withholds until the user says so (none for an agent's or the app's text)."""
+    message = record.get("message")
+    raw = text_of(message.get("content")) if isinstance(message, dict) else ""
+    if any(marker in raw[:400] for marker in NOT_THE_USER):
+        return set()
+    text = PASTED.sub(" ", TAG_BLOCK.sub(" ", raw))
+    return {m.group(m.lastindex or 1).lower() for m in WITHHOLDS.finditer(text) if m.lastindex}
+
+
+SAY_SO = re.compile(
+    r"\b(?:go-?ahead|go|ok|okay|yes|approv\w*|say-?so|sign-?off|permission|consent|review)\b", re.IGNORECASE
+)
+
+
+def names_withheld(text: str, withheld: set[str]) -> bool:
+    """Whether the text waits on one of the actions the user withheld: it names the action and the user's say-so.
+    "should I revert #246, or keep it merged?" names a merge but waits on no say-so - a menu, still bounced."""
+    if not withheld or not SAY_SO.search(text):
+        return False
+    return re.search(r"\b(?:" + "|".join(sorted(withheld)) + r")\w*", text, re.IGNORECASE) is not None
+
+
 DECIDED = re.compile(
     # plurals and "options" since "these/those" became possession pronouns (review of PR #51)
     r"\b(?:decid\w*|decision|choices?|options?|trade-?offs?|your\s+call|the\s+call\s+(?:on|is)\b|choos\w*|approv\w*|sign-?off"
@@ -591,6 +682,7 @@ class Turn:
     merge_unreviewed: bool = False  # a merge refused as unreviewed before any `review` spawn: not a stop
     lost_mary: bool = False  # /lost-mary invoked since the last /clear
     task: str = ""  # the user's own words that started the turn
+    withheld: set[str] = field(default_factory=set)  # actions the user's own prompts withhold (whole session)
     done_means: str = ""  # the `Done means` line the lead wrote in this turn, if any
     done_means_raw: str = ""  # the same line as written, backticks kept: where the gate reads its command
     gated: int = 0  # of the bounces, those of the completion gate (it asks once per turn)
@@ -736,6 +828,7 @@ def turn_so_far(transcript: Path, prompt_id: str | None) -> Turn:
     turn = Turn()
     collecting = prompt_id is None
     reviewed = False  # a `review` agent was spawned earlier in the session (any turn)
+    withheld: set[str] = set()  # session-wide, like the /lost-mary flag
     pending: dict[str, Step] = {}  # tool_use id -> the step its result completes
     with transcript.open("r", encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -760,6 +853,8 @@ def turn_so_far(transcript: Path, prompt_id: str | None) -> Turn:
                 case _:
                     pass
             prompt = is_prompt(record)
+            if prompt:
+                withheld |= withheld_in(record)
             if prompt_id is not None:
                 pid = record.get("promptId")
                 if not collecting:
@@ -820,6 +915,7 @@ def turn_so_far(transcript: Path, prompt_id: str | None) -> Turn:
                         turn.done_means = " ".join(CONTROL.sub("", framed.group(1)).replace("**", "").split())[:200]
                         raw = re.split(r"(?i)means", framed.group(0), maxsplit=1)[-1]
                         turn.done_means_raw = CONTROL.sub("", raw)[:400]
+    turn.withheld = withheld
     return turn
 
 
@@ -947,6 +1043,16 @@ def hand_back(text: str, assigned: str = "all") -> HandBack | None:
     return None
 
 
+def waits_as_told(text: str, phrase: str, withheld: set[str]) -> bool:
+    """Whether the sentence holding a go-ahead phrase waits on an action the user's own prompt withheld."""
+    if not withheld:
+        return False
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", closing(strip_quoted(text))):
+        if phrase.lower() in " ".join(sentence.split()).lower() and names_withheld(sentence, withheld):
+            return True
+    return False
+
+
 def closing_states(text: str) -> set[str]:
     """The closing lines a message carries: any of DONE, IN FLIGHT, BLOCKED."""
     return {m.group(1).replace("-", " ") for m in CLOSING_LINE.finditer(text)}
@@ -966,7 +1072,7 @@ def blocked_paragraph(text: str) -> str:
     return ""
 
 
-def blocked_backed(text: str, refused: bool) -> bool:
+def blocked_backed(text: str, refused: bool, withheld: set[str] | None = None) -> bool:
     """Whether a BLOCKED: stop has what it claims: a refused call in the turn, or a user-held item in its paragraph.
 
     `refused` is the turn's - from the transcript here, from the scan in friction.py. Without a transcript the
@@ -974,6 +1080,8 @@ def blocked_backed(text: str, refused: bool) -> bool:
     """
     if refused:
         return True
+    if names_withheld(blocked_paragraph(text), withheld or set()):  # the user's own prompt withheld this action -
+        return True  # read as written: quoting that instruction back is fine, the transcript already confirmed it
     paragraph = strip_quoted(blocked_paragraph(text))  # `gh pr merge --delete-branch` backs nothing
     if USER_HELD.search(paragraph) or names_possession(paragraph):
         return True
@@ -1193,12 +1301,14 @@ def main() -> int:
             notice(f"cannot read {transcript} ({exc})")
     subagent = isinstance(payload.get("agent_id"), str)
     if "BLOCKED" in states:
-        if subagent or blocked_backed(message, turn.refused):
+        if subagent or blocked_backed(message, turn.refused, turn.withheld):
             return 0  # a subagent's BLOCKED: is a report to the lead, who judges it; its own form is MISSING:
         found: HandBack | None = HandBack("blocked", " ".join(blocked_paragraph(message).split())[:160])
     else:
         scope = ("all" if turn.worked else "off") if turn.found else "closing"
         found = hand_back(message, scope)
+        if found is not None and found.kind == "go-ahead" and waits_as_told(message, found.phrase, turn.withheld):
+            found = None  # waiting for the go-ahead the user's own prompt asked to be waited for
         if found is None and turn.lost_mary and turn.worked and not subagent and not states:
             found = HandBack("unclosed", "no DONE:, IN FLIGHT: or BLOCKED: line")
         if found is None and "DONE" in states and not subagent:
