@@ -2,8 +2,9 @@
 """replay-blocked: every recorded BLOCKED: close through no-punt's paragraph gate, before and after a change.
 
 Reads Claude Code transcripts (read-only) - and, with --extra, eval traces - and judges each distinct assistant
-message that carries a `BLOCKED:` line with `blocked_backed(text, refused=False, withheld)` of this checkout's no-punt and
-of no-punt at a baseline git ref (default `main`). That is the paragraph alone: the user-held items and the
+message that carries a `BLOCKED:` line with `blocked_backed(text, refused=False, withheld)` of this
+checkout's no-punt and of no-punt at a baseline git ref (default `main`). That is the paragraph alone: the
+user-held items and the
 what/where/who questions and the actions the session's own prompts withheld, not the refused calls a live
 transcript adds. It prints the verdicts that differ -
 `backed->BOUNCE` is a close the change now bounces, `BOUNCE->backed` one it now lets through - with the
@@ -45,15 +46,19 @@ def load(path: Path, name: str) -> ModuleType:
     return module
 
 
-def texts(path: Path, reader: ModuleType | None = None) -> Iterator[tuple[str, frozenset[str]]]:
+Close = tuple[str, frozenset[str]]
+
+
+def texts(path: Path, reader: ModuleType | None = None) -> Iterator[tuple[str, frozenset[str], dict[str, str]]]:
     """The assistant text blocks in one transcript that carry a BLOCKED: line, each with the actions the session's
-    own prompts had withheld by then (read with `reader`, the checkout's no-punt, when it has `withheld_in`)."""
+    own prompts had withheld by then (read with `reader`, the checkout's no-punt, when it has `withheld_in`) and the
+    prompt that withheld each, as the live hook tracks them: a later go-ahead or /clear releases a hold."""
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as exc:
         print(f"replay-blocked: skipped {path} ({exc})", file=sys.stderr)
         return
-    withheld: set[str] = set()
+    withheld: dict[str, str] = {}  # stem -> the prompt that withheld it
     reads = reader is not None and hasattr(reader, "withheld_in")
     for line in lines:
         prompt_like = reads and '"user"' in line
@@ -66,7 +71,14 @@ def texts(path: Path, reader: ModuleType | None = None) -> Iterator[tuple[str, f
         if not isinstance(record, dict):
             continue
         if prompt_like and reader is not None and reader.is_prompt(record):
-            withheld |= reader.withheld_in(record)
+            message = record.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if reader.command_of(content) == "clear":
+                withheld = {}
+            for stem in reader.granted_in(record):
+                withheld.pop(stem, None)
+            for stem in reader.withheld_in(record):
+                withheld[stem] = " ".join(reader.users_words(record).split())[:160]
             continue
         message = record.get("message")
         if not isinstance(message, dict) or message.get("role") != "assistant":
@@ -74,19 +86,21 @@ def texts(path: Path, reader: ModuleType | None = None) -> Iterator[tuple[str, f
         content = message.get("content")
         for block in content if isinstance(content, list) else []:
             if isinstance(block, dict) and block.get("type") == "text" and "BLOCKED:" in str(block.get("text")):
-                yield str(block["text"]), frozenset(withheld)
+                yield str(block["text"]), frozenset(withheld), dict(withheld)
 
 
-def closes(projects: Path, extra: list[str], reader: ModuleType | None = None) -> list[tuple[str, frozenset[str]]]:
-    """Each distinct BLOCKED: message with what its session had withheld, in the order first seen."""
-    seen: dict[tuple[str, frozenset[str]], None] = {}
-    paths = sorted(projects.rglob("*.jsonl"))
+def closes(projects: Path, extra: list[str], reader: ModuleType | None = None) -> dict[Close, dict[str, str]]:
+    """Each distinct BLOCKED: message with what its session had withheld (and where), in the order first seen.
+    Subagent transcripts are left out: no-punt does not judge a subagent's stop, and their first prompt is the
+    lead's brief, not the user's words."""
+    seen: dict[Close, dict[str, str]] = {}
+    paths = [p for p in sorted(projects.rglob("*.jsonl")) if "subagents" not in p.parts]
     for pattern in extra:
         paths += sorted(Path(p) for p in glob.glob(pattern, recursive=True))
     for path in paths:
-        for item in texts(path, reader):
-            seen.setdefault(item)
-    return list(seen)
+        for text, withheld, sources in texts(path, reader):
+            seen.setdefault((text, withheld), sources)
+    return seen
 
 
 def judge(module: ModuleType, text: str, withheld: frozenset[str]) -> bool:
@@ -121,14 +135,14 @@ def main() -> int:
     backed_new = backed_base = 0
     diffs: list[tuple[str, str]] = []
     bounced: list[str] = []
-    for text, withheld in messages:
+    for (text, withheld), sources in messages.items():
         now = judge(new, text, withheld)
         before = judge(base, text, withheld)
         backed_new += now
         backed_base += before
         paragraph = new.blocked_paragraph(text)
         if now != before:
-            why = f" (withheld: {', '.join(sorted(withheld))})" if withheld else ""
+            why = "".join(f"\n    (withheld {stem!r} by: {sources[stem]!r})" for stem in sorted(withheld))
             diffs.append(("BOUNCE->backed" + why if now else "backed->BOUNCE", paragraph))
         elif not now:
             bounced.append(paragraph)
@@ -136,7 +150,8 @@ def main() -> int:
     print(f"backed by the paragraph alone: {backed_new} now, {backed_base} at {args.baseline}")
     print(f"verdicts that differ from {args.baseline}: {len(diffs)}")
     for verdict, paragraph in diffs:
-        print(f"\n[{verdict}] {paragraph[:400]}")
+        head, _, held = verdict.partition("\n")
+        print(f"\n[{head}] {paragraph[:400]}" + (f"\n{held}" if held else ""))
     if args.all:
         print(f"\nbounced by both ({len(bounced)}):")
         for paragraph in bounced:

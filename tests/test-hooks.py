@@ -3082,6 +3082,11 @@ UNBACKED = [
     "BLOCKED: stopping work here needs your go-ahead.",
     # replay of this change (2026-12-11): a reconciliation figure is no spend
     "BLOCKED: the remaining ~\N{EURO SIGN}28k between your books needs book rows that only the data team can write.",
+    # review of PR #56: none of these is a permission action or a spend
+    "BLOCKED: the post-merge worktree cleanup waits for your go-ahead.",
+    "BLOCKED: the books show ~\N{EURO SIGN}28k more than the exchange bill.",
+    "BLOCKED: the price cap - \N{EURO SIGN}4,000/MWh or \N{EURO SIGN}3,000/MWh - your call.",
+    "BLOCKED: I didn't start it yet - which schema do you prefer?",
     # a merge the user never withheld is still a decision handed back (no transcript here)
     'BLOCKED: the merge into `main`. The task says "do not merge without the user\'s go-ahead".',
 ]
@@ -3309,6 +3314,42 @@ expect("a go-ahead wait on the merge the user withheld -> allow", rc, ALLOW, err
 t = kg_transcript("withheld-wait-none.jsonl", [kg_prompt("Open the PR and merge it."), kg_said(WH_WAIT)])
 rc, err = run_hook(NOPUNT, stop_payload(WH_WAIT, transcript_path=str(t), prompt_id=PID))
 expect("... the same wait when nobody withheld the merge -> block", rc, BLOCK, err)
+# review of PR #56: the hold is set in an earlier turn (its own promptId), and judged with and without a prompt_id
+HOLD = kg_prompt("Open the PR. Do not merge without my go-ahead.", "p-old")
+t = kg_transcript("withheld-earlier.jsonl", [HOLD, kg_said("PR #7 is open."), kg_prompt("status?"), kg_said(WH_CLOSE)])
+rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t), prompt_id=PID))
+expect("... the hold set in an earlier turn still backs it -> allow", rc, ALLOW, err)
+rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t)))
+expect("... and with no prompt_id in the payload -> allow", rc, ALLOW, err)
+for i, grant in enumerate(
+    [
+        "Don't ask me before merging.",
+        "No need to wait for my go-ahead to merge.",
+        "Don't hesitate to merge without my go-ahead.",
+    ]
+):
+    t = kg_transcript(f"withheld-inverted-{i}.jsonl", [kg_prompt(grant), kg_said(WH_CLOSE)])
+    rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t), prompt_id=PID))
+    expect(f"... a prompt that grants the merge is no hold ({grant!r}) -> block", rc, BLOCK, err)
+summary = {**kg_prompt("Pending: do not merge until the user approves."), "isCompactSummary": True}
+t = kg_transcript("withheld-summary.jsonl", [kg_prompt("fix it"), summary, kg_said(WH_CLOSE)])
+rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t), prompt_id=PID))
+expect("... a hold only in a compaction summary, the model's own words -> block", rc, BLOCK, err)
+t = kg_transcript(
+    "withheld-granted.jsonl", [HOLD, kg_said("PR #7 is open."), kg_prompt("go ahead, merge #7"), kg_said(WH_CLOSE)]
+)
+rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t), prompt_id=PID))
+expect("... the user's later go-ahead releases the hold: waiting on it again -> block", rc, BLOCK, err)
+t = kg_transcript(
+    "withheld-cleared.jsonl",
+    [HOLD, kg_prompt("<command-name>/clear</command-name>", "p-clear"), kg_prompt("fix it"), kg_said(WH_CLOSE)],
+)
+rc, err = run_hook(NOPUNT, stop_payload(WH_CLOSE, transcript_path=str(t), prompt_id=PID))
+expect("... /clear drops the hold -> block", rc, BLOCK, err)
+MENU_OK = "BLOCKED: should I revert #246 (merged after review), or is keeping it merged ok?"
+t = kg_transcript("withheld-menu-ok.jsonl", [kg_prompt("Do not merge without my go-ahead."), kg_said(MENU_OK)])
+rc, err = run_hook(NOPUNT, stop_payload(MENU_OK, transcript_path=str(t), prompt_id=PID))
+expect("... a menu with a bare 'review' and 'ok', no say-so of the user's -> block", rc, BLOCK, err)
 
 
 # guard-shared-checkouts: a merge auto mode would refuse never reaches the classifier, whose refusal would latch
