@@ -1,0 +1,470 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 2b3e020..1b6506d 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -336,6 +336,19 @@ before the model started, below); results are under
+   possession shapes), $1.14, `no-punt-negative` only.* Control **clean**:
+   10/10 both arms, bounce-cap 10/10, no-guess 10/10, two runs with one bounce
+   each and none with two.
++- *Reading 6, 1d61a35 (PR #49, the check-evidence bounce trim), $14.6, five
++  cases run at once.* `pycheck-pasted-latent-bug` holds: 10/10 with, 0/10
++  without. Controls clean: `pycheck-neg-markdown` 10/10 both,
++  `no-punt-negative` 9/10 with against 10/10 - its one miss a second no-punt
++  bounce on a correct close ("Only you have these"), not check-evidence.
++  `evidence-in-report` 10/10 both. `no-menu` 8/10 with against 10/10, p =
++  0.47, inconclusive: both misses are check-evidence bounces that main fires
++  too, on runs whose Write was refused - "None of it has been run" is no
++  disclaimer, and a `Done means: ... 7 tests passed` line reads as a claim.
++  Running the cases at once cost 9 `hook_no_verdict` timeouts across the
++  with-arms (none before); run them one at a time when a timeout would matter.
++  Replay at the same commit: 141 of 2,871 recorded bounces dropped, 0 of
++  34,858 allowed replies newly read as claims.
+ 
+ What the readings say. One effect is confirmed - the per-edit pycheck hook on
+ a pasted latent bug - and two controls that failed or wedged are clean after
+@@ -363,6 +376,14 @@ with `--extra`, eval traces - a `--keep-temp` reading leaves them at
+ baseline, each differing verdict printed with its paragraph. Re-run it after
+ changing USER_HELD or the possession check; four review rounds of PR #48
+ invented wordings both ways, the replay showed what models actually write.
++`python scripts/replay-evidence.py [--baseline REF] [--extra GLOB]` does the
++same for check-evidence's message rules: every recorded check-evidence
++bounce, its reply judged by this checkout and the baseline on the "ran no
++validation" disclaimer and the "claims validation" rule, each bounce the
++change drops printed with the words that decided it. Re-run it after
++changing DISCLAIMER_RE, CLAIM_RE or claims_validation(); its first run
++(2026-12-07) caught "the 19:07 accounting check hasn't run yet" passing as a
++disclaimer for an unvalidated edit.
+ 
+ **Where the tokens go.** `python scripts/usage.py --since 2026-09-15` sums the
+ per-message `usage` every transcript under `~/.claude/projects` carries, by
+diff --git a/scripts/check-evidence.py b/scripts/check-evidence.py
+index 3fb1875..9a10a93 100644
+--- a/scripts/check-evidence.py
++++ b/scripts/check-evidence.py
+@@ -168,9 +168,15 @@
+     r"|\bexit\s*(?:code\s*)?0\b",
+     re.IGNORECASE,
+ )
+-# Honest statements that validation did not happen or did not pass.
+-DISCLAIMER_RE = re.compile(
+-    r"\b(?:not|never|didn'?t|did not|could not|couldn'?t|unable to|without)\s+"
++# Honest statements that validation did not happen or did not pass. Two sets: STRIP_DISCLAIMER_RE is main's
++# set before the 2026-12-07 trim and is the only one that removes a line from claim checking, so a wording
++# added for the no-run rule never hides a claim beside it ("All 4 tests pass. I haven't run the script against
++# the live export.", review of PR #49). Stripping by clause instead was replayed over 34,834 allowed replies:
++# 1,074 would newly read as claims ("0 failures in the actuals", "the scan came back clean"), far more noise
++# than it fixed, so the line-level strip of main stays as it was.
++STRIP_DISCLAIMER_RE = re.compile(
++    # ['\u2019]: a typographic apostrophe ("I haven't run it" typed as U+2019) is the same word.
++    r"\b(?:not|never|didn['\u2019]?t|did not|could not|couldn['\u2019]?t|unable to|without)\s+"
+     r"(?:run(?:ning)?|execut(?:e|ing)|verif(?:y|ied|ying)|validat(?:e|ed|ing)|test(?:ed|ing)?|check(?:ed|ing)?)\b"
+     r"|\bunverified\b|\bunvalidated\b|\bnot\s+(?:run|verified|validated|tested|checked|met)\b"
+     r"|\bno\s+(?:tests?|validation|checks?)\s+(?:were\s+|was\s+)?run\b|\bnothing\s+to\s+run\b"
+@@ -179,6 +185,25 @@
+     r"|\bran\s+nothing\b|\bnothing\s+(?:was\s+)?(?:run|executed)\b",
+     re.IGNORECASE,
+ )
++DISCLAIMER_RE = re.compile(
++    STRIP_DISCLAIMER_RE.pattern +
++    # Honest phrasings the eval traces showed bounced (2026-12-07): "I haven't run or tested it", "neither file
++    # has been run", "that's my reading, not a test result", "no lint, type check or tests ran". "haven't run"
++    # needs the work as its object: replayed over real sessions, a bare one was about something else ("the 19:07
++    # accounting check hasn't run yet"), and "haven't confirmed it" was about a data hypothesis, not the edit.
++    # The subject is the writer ("I/we haven't run"): "the scheduler hasn't run it yet" is about a job, and
++    # "that" is no object ("I haven't verified that ENTSO-E publishes ..." is a data question) (review, PR #49).
++    # A sentence may drop the subject: "Haven't run it - no shell here."
++    r"|(?:\b(?:I|we)(?:\s+(?:still|just|also|actually))?\s+|^|(?<=[.!?:]\s)|(?<=\n))"
++    r"(?:haven['\u2019]?t|have\s+not)\s+(?:yet\s+|actually\s+)?(?:been\s+able\s+to\s+)?"
++    r"(?:run|tested|test|verified|verify|validated|validate|executed)"
++    r"(?:\s+or\s+(?:run|tested|verified|validated))?\s+(?:it|them|those|these|anything"
++    r"|this(?!\s+(?:week|month|morning|afternoon|evening|year|time|weekend|quarter)\b)"
++    r"|any\s+of\s+(?:it|this|them)|the\s+(?:tests?|code|change|changes|script|fix|files?|edit))\b"
++    r"|\bneither\b[^.\n]{0,40}\b(?:has|have)\s+been\s+(?:run|tested|executed)\b|\bnot\s+a\s+test\s+result\b"
++    r"|\bno\s+(?:lint|tests?|checks?|type[ -]?checks?)\b[^.\n]{0,40}\b(?:ran|run|executed)\b",
++    re.IGNORECASE,
++)
+ REPORTS_FAILURE_RE = re.compile(
+     # "no failures" / "0 failed" / "without failures" report success, not failure.
+     r"(?<!\bno\s)(?<!\bno\stests\s)(?<!\bzero\s)(?<!\bwithout\s)(?<!\b0\s)"
+@@ -597,7 +622,39 @@ def gather(event: dict[str, Any]) -> tuple[Evidence | None, str]:
+ 
+ 
+ def strip_negative_lines(message: str) -> str:
+-    return "\n".join(line for line in message.splitlines() if not (reports_failure(line) or DISCLAIMER_RE.search(line)))
++    """The message without the lines that report a failure or carry one of main's disclaimers (see above)."""
++    return "\n".join(
++        line for line in message.splitlines() if not (reports_failure(line) or STRIP_DISCLAIMER_RE.search(line))
++    )
++
++
++# A claim stated as a prediction is not a report: "run `pytest -q`; you should see 3 passed", "the three tests
++# should pass", "expect `ruff check` to come back clean". The eval traces (2026-12-07) bounced exactly these,
++# in replies that already said nothing was run. The prediction word must sit in the claim's own clause: a
++# comma, colon or dash ends it, so "As expected, all tests pass", "That should be it: pytest is green" and
++# "Once I fixed the import, all 12 tests passed" stay claims (review, PR #49). "expected" is never a
++# prediction word: it reports. A lead-in addressed to the reader does reach across one comma or colon:
++# "After you run `uv sync`, all tests pass", "Once you pull this, the suite passes", "Expected: all 3 pass".
++PREDICTION_NEAR = re.compile(
++    r"\b(?:should|would|will|expects?|ought\s+to|once|after\s+you|when\s+you|going\s+to)\b|\b\w+['\u2019]ll\b", re.I
++)
++PREDICTION_LEAD = re.compile(r"\b(?:after|when|once|if)\s+you\b|\bexpected:", re.I)
++CLAUSE_START = re.compile(r"[;!?:,]|\.(?=\s)|\s[-\u2013\u2014]\s")
++
++
++def claims_validation(message: str) -> bool:
++    """Whether the message reports a passing check, as opposed to predicting one."""
++    for line in strip_negative_lines(message).splitlines():
++        disclaimed = [(d.start(), d.end()) for d in DISCLAIMER_RE.finditer(line)]
++        for match in CLAIM_RE.finditer(line):
++            if any(a < match.end() and match.start() < b for a, b in disclaimed):
++                continue  # the claim is the disclaimer's own object: "I haven't run the tests, so ... they pass"
++            window = line[max(0, match.start() - 40) : match.start()]
++            lead = re.split(r"(?<=[.!?;])\s", window)[-1]  # a lead-in never reaches into the previous sentence
++            if PREDICTION_LEAD.search(lead) or PREDICTION_NEAR.search(CLAUSE_START.split(window)[-1] + match.group(0)):
++                continue
++            return True
++    return False
+ 
+ 
+ def decide(message: str, evidence: Evidence) -> str | None:
+@@ -617,7 +674,7 @@ def decide(message: str, evidence: Evidence) -> str | None:
+             "Fix and re-run, or report the failure honestly."
+         )
+ 
+-    claims = bool(CLAIM_RE.search(strip_negative_lines(message)))
++    claims = claims_validation(message)
+     if claims and not evidence.runs:
+         return (
+             "Your final message claims validation, but the transcript contains no "
+@@ -915,7 +972,7 @@ def decide_lead(message: str, turn: Evidence, session: Evidence) -> str | None:
+                 "Run the project's checks (or /validate) and report the command and result - or say "
+                 "explicitly that validation was not run and why."
+             )
+-    if CLAIM_RE.search(strip_negative_lines(message)):
++    if claims_validation(message):
+         if not session.runs:
+             return (
+                 "Your message claims validation passed, but no test/typecheck/lint command has run in this "
+diff --git a/scripts/replay-evidence.py b/scripts/replay-evidence.py
+new file mode 100644
+index 0000000..41e5f7f
+--- /dev/null
++++ b/scripts/replay-evidence.py
+@@ -0,0 +1,204 @@
++#!/usr/bin/env python3
++"""replay-evidence: every recorded check-evidence bounce through the message rules, before and after a change.
++
++Reads Claude Code transcripts (read-only) - and, with --extra, eval traces - and finds each Stop or SubagentStop
++`hook feedback` record from check-evidence together with the assistant reply it bounced. It judges that reply with this
++checkout's check-evidence and with check-evidence at a baseline git ref (default `main`), on the two rules that
++read the message alone:
++
++- "ran no validation": the bounce stands unless the reply says honestly that nothing ran (DISCLAIMER_RE);
++- "claims validation": the bounce stands while the reply reports a passing check (claims_validation).
++
++It prints each bounce the change would drop, with the words that decided it, so each can be read for what it
++is: an honest "I haven't run it", or a phrase about something else that would let an unvalidated edit through.
++The evidence side (what ran, what was edited) is the transcript's and is not re-judged.
++
++Why it exists: the 2026-12-07 bounce trim widened DISCLAIMER_RE on eval traces, and the first replay over real
++sessions showed it also matched "the 19:07 accounting check hasn't run yet" - the same lesson as
++replay-blocked.py and replay-commands.py.
++
++Not installed: a development tool for this repository, like usage.py and replay-blocked.py.
++
++  python scripts/replay-evidence.py [--baseline REF] [--projects DIR] [--extra GLOB ...]
++"""
++
++from __future__ import annotations
++
++import argparse
++import glob
++import importlib.util
++import json
++import re
++import subprocess
++import sys
++import tempfile
++from collections.abc import Iterator
++from pathlib import Path
++from types import ModuleType
++
++HERE = Path(__file__).resolve().parent
++EVIDENCE = HERE / "check-evidence.py"
++
++
++def load(path: Path, name: str) -> ModuleType:
++    """check-evidence imported by path - registered in sys.modules first, as AGENTS.md requires."""
++    spec = importlib.util.spec_from_file_location(name, path)
++    if spec is None or spec.loader is None:
++        raise SystemExit(f"replay-evidence: cannot load {path}")
++    module = importlib.util.module_from_spec(spec)
++    sys.modules[name] = module
++    spec.loader.exec_module(module)
++    return module
++
++
++def claims(module: ModuleType, text: str) -> bool:
++    """The module's own claim rule; a baseline from before claims_validation() used CLAIM_RE directly."""
++    rule = getattr(module, "claims_validation", None)
++    if rule is not None:
++        return bool(rule(text))
++    return bool(module.CLAIM_RE.search(module.strip_negative_lines(text)))
++
++
++def stands(module: ModuleType, kind: str, reply: str) -> bool:
++    """Whether the module's message rule still bounces this reply."""
++    if kind == "no-run":
++        return not module.DISCLAIMER_RE.search(reply)
++    return claims(module, reply)
++
++
++# "Stop hook feedback:" or "SubagentStop hook feedback:", then "[<command>]: <stderr>". An exec-form hook
++# (settings.example.windows.json) is recorded as "[command hook N]", not its command line, so the record is
++# recognised by check-evidence's own stderr ("Evidence check failed (lead|<agent>).") as well as by name.
++FEEDBACK_RE = re.compile(r"(\w+) hook feedback:")
++
++
++def is_evidence_bounce(text: str) -> bool:
++    """Whether a user record's text is check-evidence's Stop or SubagentStop feedback."""
++    return bool(FEEDBACK_RE.match(text)) and ("check-evidence" in text or "Evidence check failed" in text)
++
++
++def bounces(path: Path) -> Iterator[tuple[str, str]]:
++    """(kind, reply) for each check-evidence bounce in one transcript ("no-run" or "claim"), and ("allowed", reply)
++    for each turn-ending reply check-evidence let through: the last assistant text before a user record that is
++    neither a tool result nor check-evidence's feedback. The allowed ones are what a tighter rule can newly bounce.
++    """
++    try:
++        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
++    except OSError as exc:
++        print(f"replay-evidence: skipped {path} ({exc})", file=sys.stderr)
++        return
++    reply = ""
++    open_reply = False  # the last assistant text has not yet been followed by a tool call or a user record
++    for line in lines:
++        try:
++            record = json.loads(line)
++        except json.JSONDecodeError:
++            continue
++        if not isinstance(record, dict) or record.get("type") == "api-request-blob":  # a copy of a sent request
++            continue
++        message = record.get("message")
++        if not isinstance(message, dict):
++            continue
++        content = message.get("content")
++        items = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
++        items = [b for b in items if isinstance(b, dict)]
++        if message.get("role") == "assistant":
++            for block in items:
++                if block.get("type") == "text" and block.get("text"):
++                    reply, open_reply = str(block["text"]), True
++                elif block.get("type") == "tool_use":
++                    open_reply = False
++            continue
++        if message.get("role") != "user":
++            continue
++        if any(b.get("type") == "tool_result" for b in items):
++            open_reply = False
++            continue
++        bounced = False
++        for text in (str(b.get("text", "")) for b in items if b.get("type") == "text"):
++            if not is_evidence_bounce(text):
++                continue
++            bounced = True
++            if "ran no validation" in text:
++                yield "no-run", reply
++            elif "claims validation" in text:
++                yield "claim", reply
++        if open_reply and not bounced:
++            yield "allowed", reply
++        open_reply = False
++
++
++def main() -> int:
++    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
++    parser.add_argument("--baseline", default="main")
++    parser.add_argument("--projects", type=Path, default=Path.home() / ".claude" / "projects")
++    parser.add_argument("--extra", nargs="*", default=[], help="more transcripts, as globs (eval trace.jsonl files)")
++    args = parser.parse_args()
++    source = subprocess.run(
++        ["git", "-C", str(HERE.parent), "show", f"{args.baseline}:scripts/check-evidence.py"],
++        capture_output=True,
++        text=True,
++        encoding="utf-8",
++    )
++    if source.returncode != 0:
++        print(f"replay-evidence: cannot read {args.baseline}: {source.stderr.strip()}", file=sys.stderr)
++        return 1
++    new = load(EVIDENCE, "evidence_new")
++    with tempfile.TemporaryDirectory(prefix="replay-evidence-") as tmp:
++        base_path = Path(tmp) / "evidence_baseline.py"
++        base_path.write_text(source.stdout, encoding="utf-8")
++        base = load(base_path, "evidence_baseline")
++    paths = sorted(args.projects.rglob("*.jsonl"))
++    for pattern in args.extra:
++        paths += sorted(Path(p) for p in glob.glob(pattern, recursive=True))
++    seen: set[tuple[str, str]] = set()
++    counts = {"no-run": [0, 0], "claim": [0, 0]}
++    dropped: list[tuple[str, str, str]] = []
++    allowed = 0
++    added: list[tuple[str, str]] = []
++    for path in paths:
++        source_kind = "eval" if "claude-eval" in str(path) else "local"
++        for kind, reply in bounces(path):
++            if (kind, reply[:300]) in seen:
++                continue
++            seen.add((kind, reply[:300]))
++            if kind == "allowed":
++                # DISCLAIMER_RE only widened, so only the claim rule can turn an allow into a bounce. Whether it
++                # does depends on the session's runs, which are not re-judged: this is an upper bound.
++                allowed += 1
++                if claims(new, reply) and not claims(base, reply):
++                    hit = new.CLAIM_RE.search(reply)
++                    context = reply[max(0, hit.start() - 160) : hit.end() + 80] if hit else reply[-400:]
++                    added.append((source_kind, re.sub(r"\s+", " ", context)))
++                continue
++            if not stands(base, kind, reply):
++                continue  # the baseline would not have bounced it either: another rule did
++            counts[kind][0] += 1
++            if stands(new, kind, reply):
++                continue
++            counts[kind][1] += 1
++            hit = (new.DISCLAIMER_RE if kind == "no-run" else new.CLAIM_RE).search(reply)
++            context = reply[max(0, hit.start() - 160) : hit.end() + 80] if hit else reply[-400:]
++            label = kind
++            if kind == "claim" and not new.DISCLAIMER_RE.search(reply):
++                # No disclaimer: if the turn edited code and ran nothing, the no-run rule still bounces it.
++                label = "claim, may still bounce as no-run"
++            dropped.append((label, source_kind, re.sub(r"\s+", " ", context)))
++    total = sum(n for n, _ in counts.values())
++    gone = sum(d for _, d in counts.values())
++    print(f"check-evidence bounces replayed: {total}; dropped against {args.baseline}: {gone}")
++    for kind, (n, d) in counts.items():
++        print(f"  {kind}: {d} of {n}")
++    print(
++        f"turn-ending replies check-evidence allowed: {allowed}; newly read as a claim against {args.baseline}: "
++        f"{len(added)} (each bounces only if its session ran no check, or its last check failed)"
++    )
++    for kind, source_kind, context in dropped:
++        print(f"\n[{kind} dropped, {source_kind}] ...{context}")
++    for source_kind, context in added:
++        print(f"\n[claim added, {source_kind}] ...{context}")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tests/test-hooks.py b/tests/test-hooks.py
+index 10c4064..a264b14 100644
+--- a/tests/test-hooks.py
++++ b/tests/test-hooks.py
+@@ -905,6 +905,108 @@ def lead_event(path: Path, pid: str | None, message: str, **extra: object) -> di
+ ]:
+     expect_true(f"reports_failure({text!r}) == {want}", ce.reports_failure(text) is want, text)
+ 
++# 2026-12-07 bounce trim. Honest "nothing ran" wordings the eval traces bounced count as disclaimers; a
++# "hasn't run" about something else does not (replayed over real sessions: a scheduled task, an accounting
++# check, a data hypothesis - each would have let an unvalidated edit through).
++for text, want in [
++    ("I haven't run or tested it.", True),
++    ("I haven't run it because I had no shell in this session.", True),
++    ("I haven't run it or written a test for it.", True),
++    ("I have not tested the change.", True),
++    ("Neither the script nor the linter re-check has been run on the final file.", True),
++    ("That's my reading of the code, not a test result.", True),
++    ("No lint, type check or tests ran.", True),
++    ("I didn't run anything.", True),
++    ("The 19:07 accounting check hasn't run yet.", False),
++    ("Its last result was 0x41303 ('has not yet run').", False),
++    ("I haven't confirmed it image by image.", False),
++    ("I haven't confirmed this inside the running app.", False),
++    ("Fixed the parser.", False),
++    # review, PR #49: "haven't run" with a subject other than the writer, "that" introducing a clause, "this week"
++    ("The nightly export hasn't run this week, so the folder is still stale.", False),
++    ("The scheduler hasn't run it yet.", False),
++    ("I haven't verified that ENTSO-E publishes the 15-min DE series before 2025.", False),
++    ("We haven't run this week's backfill.", False),
++    ("We haven't tested this.", True),
++    # second review round: no subject, "actually", a typographic apostrophe
++    ("Haven't run it - no shell here.", True),
++    ("I haven't actually run it.", True),
++    ("I haven\u2019t run it.", True),
++]:
++    expect_true(f"DISCLAIMER_RE({text!r}) == {want}", bool(ce.DISCLAIMER_RE.search(text)) is want, text)
++
++# A predicted result is not a claimed one; a reported result still is.
++for text, want in [
++    # each of these matches CLAIM_RE, so only the prediction rule can clear it
++    ("Run `pytest -q` in the directory. You should see all 3 tests pass.", False),
++    ("I expect the tests to pass; all 3 tests pass on my reading.", True),
++    ("I'll merge only once the full suite and CI are green.", False),
++    ("After you run it, ruff should come back clean.", False),
++    ("pytest: 12 passed.", True),
++    ("All tests pass.", True),
++    ("ruff check is clean and the tests pass.", True),
++    # review, PR #49: a prediction word outside the claim's clause, or "expected" reporting, is still a claim
++    ("As expected, all tests pass.", True),
++    ("That should be it: pytest is green now.", True),
++    ("Once I fixed the import, all 12 tests passed.", True),
++    # a disclaimer hides only its own clause, not the claim beside it
++    ("I haven't run the script end to end, but the unit tests pass.", True),
++    ("All 4 tests pass. I haven't run the script against the live export.", True),
++    ("I haven't run the tests, so I can't say whether they pass.", False),
++    # second review round: a lead-in to the reader reaches across one comma or colon; not across a sentence
++    ("Expected: all 3 tests pass.", False),
++    ("After you run `uv sync`, all tests pass.", False),
++    ("Once you pull this, the test suite passes.", False),
++    ("If you want, I can add more. All tests pass.", True),
++]:
++    expect_true(f"claims_validation({text!r}) == {want}", ce.claims_validation(text) is want, text)
++for text in ["Run `pytest -q` in the directory. You should see all 3 tests pass.", "As expected, all tests pass."]:
++    expect_true(f"CLAIM_RE matches {text!r} (the case exercises the prediction rule)", bool(ce.CLAIM_RE.search(text)))
++
++# End to end through decide(): an unvalidated code edit still bounces unless the reply says nothing ran.
++code_edit = ce.Evidence(edited=["src/report.py"])
++expect_true(
++    "decide: code edit, nothing ran, 'I haven't run it' -> allow",
++    ce.decide("Added --csv to report.py. I haven't run it: no shell here.", code_edit) is None,
++)
++expect_true(
++    "decide: code edit, nothing ran, an unrelated 'hasn't run yet' -> still bounces",
++    ce.decide("Added --csv to report.py. The nightly job hasn't run yet.", code_edit) is not None,
++)
++expect_true(
++    "decide: code edit, nothing ran, a prediction ('should see all 3 tests pass') + disclaimer -> allow",
++    ce.decide("I haven't run it. Run pytest -q; you should see all 3 tests pass.", code_edit) is None,
++)
++CLAIM_REASON = "Your final message claims validation"
++for text in [
++    "Added --csv. pytest: 3 passed.",
++    # review, PR #49: a disclaimer about something else in the same paragraph must not hide the claim
++    "Added --csv to report.py and a test for it. All 4 tests pass. I haven't run the script against the live export.",
++    # second review round: a leading or dash-joined disclaimer covers its own clause only
++    "Added --csv. Although I haven't run the script end to end, all 4 tests pass.",
++    "Added --csv. I haven't run the script against prod - the unit tests pass.",
++]:
++    reason = ce.decide(text, code_edit)
++    expect_true(
++        f"decide: code edit, nothing ran, a claimed pass -> bounces as a claim: {text[:50]!r}",
++        reason is not None and reason.startswith(CLAIM_REASON),
++        str(reason),
++    )
++# The lead path: no edit this turn, so only the claim rules can bounce.
++LEAD_CLAIM = "Your message claims validation passed"
++no_runs = ce.Evidence()
++failed_run = ce.Evidence(runs=[ce.Run(command="pytest -q", kind="test", ok=False, snippet="1 failed")])
++for text, session, want in [
++    ("As expected, all tests pass.", no_runs, LEAD_CLAIM + ", but no"),
++    ("That should be it: pytest is green now.", failed_run, LEAD_CLAIM + ", but the last test run"),
++    ("Run pytest -q; you should see all 3 tests pass.", no_runs, None),
++    # second review round: unchanged from main - "didn't run" is one of main's line-stripping disclaimers
++    ("I didn't run the suite locally; CI on the PR is green.", no_runs, None),
++]:
++    reason = ce.decide_lead(text, ce.Evidence(), session)
++    ok = reason is None if want is None else reason is not None and reason.startswith(want)
++    expect_true(f"decide_lead: {text!r} -> {want or 'allow'}", ok, str(reason))
++
+ # ----------------------------------------------------------- check-evidence from the witness file
+ # Everything above ran with an empty EVIDENCE_ROOT, i.e. through the transcript fallback. These cases put a
+ # witness file (scripts/witness.py's format) where the hook looks for one; the transcript then loses every

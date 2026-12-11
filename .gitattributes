@@ -3,3 +3,6 @@
 # Windows clone with autocrlf on (2026-12-07); Git Bash tolerated it, a
 # stricter bash would fail on `set -u\r`. evals/.gitattributes covers the cases.
 *.sh text eol=lf
+
+# Diff fixtures are compared byte for byte (tests/test-merge-gate.py): never convert their line endings.
+tests/fixtures/merge-gate/*.diff -text
