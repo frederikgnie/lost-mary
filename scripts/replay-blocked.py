@@ -70,7 +70,11 @@ def texts(path: Path) -> Iterator[str]:
 def closes(projects: Path, extra: list[str]) -> list[str]:
     """Each distinct BLOCKED: message, in the order first seen."""
     seen: dict[str, None] = {}
-    paths = sorted(projects.rglob("*.jsonl"))
+    paths = [  # as friction: subagent and workflow transcripts hold no session's own stop - no-punt never judges them
+        p
+        for p in sorted(projects.rglob("*.jsonl"))
+        if not any(part == "subagents" or part.startswith("wf_") for part in p.relative_to(projects).parts)
+    ]
     for pattern in extra:
         paths += sorted(Path(p) for p in glob.glob(pattern, recursive=True))
     for path in paths:

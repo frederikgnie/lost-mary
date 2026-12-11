@@ -446,6 +446,17 @@ with `--extra`, eval traces - a `--keep-temp` reading leaves them at
 baseline, each differing verdict printed with its paragraph. Re-run it after
 changing USER_HELD or the possession check; four review rounds of PR #48
 invented wordings both ways, the replay showed what models actually write.
+It leaves out subagent and `wf_*` transcripts (no-punt never judges their stops),
+so counts from before 2026-12-11 are not comparable. PR #56 tried a second way to
+back a close - an action the user's own prompt withheld ("don't push until I've
+looked") - and dropped it after four review rounds: a hold backs the whole
+`BLOCKED:` paragraph, so the rest of the message (a leftover list, a reworded
+menu) went through unchecked for the rest of the session. The replay cannot see
+that: it judges the paragraph alone. Money and purchases were dropped too: in this
+user's markets "EUR 45 or 50/MWh", "buying a year-ahead contract" read as spend
+however the shape was cut. What landed backs a download, a message sent as the
+user, or stopping a process, with an OK that ends its clause - listing what may
+follow the OK, not what may not, is what stopped the rounds.
 `python scripts/replay-evidence.py [--baseline REF] [--extra GLOB]` does the
 same for check-evidence's message rules: every recorded check-evidence
 bounce, its reply judged by this checkout and the baseline on the "ran no

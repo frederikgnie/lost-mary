@@ -3077,6 +3077,57 @@ UNBACKED = [
     # review 2026-09-25: "the classifier would deny it" is a claim; "production" alone no longer backs it
     "BLOCKED: the retag is gated by the classifier.",
     "BLOCKED: the prod-weu-kusto cluster name is in the config; the classifier holds the query.",
+    # the permission-action shape needs the user's OK named beside it, and a process word for stop/kill
+    "BLOCKED: the download keeps timing out.",
+    "BLOCKED: stopping work here needs your go-ahead.",
+    # replay of this change (2026-12-11): a reconciliation figure is no spend
+    "BLOCKED: the remaining ~\N{EURO SIGN}28k between your books needs book rows that only the data team can write.",
+    # review of PR #56: none of these is a permission action or a spend
+    "BLOCKED: the post-merge worktree cleanup waits for your go-ahead.",
+    "BLOCKED: the books show ~\N{EURO SIGN}28k more than the exchange bill.",
+    "BLOCKED: the price cap - \N{EURO SIGN}4,000/MWh or \N{EURO SIGN}3,000/MWh - your call.",
+    "BLOCKED: I didn't start it yet - which schema do you prefer?",
+    "BLOCKED: Stopping here; I didn't start it yet - which schema do you prefer?",
+    "BLOCKED: the spread costs about \N{EURO SIGN}3.20/MWh more than the baseline; which curve should we use?",
+    "BLOCKED: the spread costs \N{EURO SIGN}120/MWh; your approval on which curve.",
+    "BLOCKED: I stopped after two runs; a third needs your go-ahead.",
+    "BLOCKED: I'll stop the remaining tasks here; continuing needs your go-ahead.",
+    "BLOCKED: the downloaded prices disagree with the exchange's; your approval on which source.",
+    # review round 3 of PR #56: this user's market vocabulary is no spend, no download, no purchase
+    "BLOCKED: the strategy keeps buying 10 MW at \N{EURO SIGN}48 above the \N{EURO SIGN}45 cap; which cap is right?",
+    "BLOCKED: the buy threshold needs your approval.",
+    "BLOCKED: the bid cap - \N{EURO SIGN}4,000 or \N{EURO SIGN}3,000 - needs your approval.",
+    "BLOCKED: the spread costs \N{EURO SIGN}45 per MWh more; your approval on which curve.",
+    "BLOCKED: the books are off by \N{EURO SIGN}28,400. Your approval on which side to book.",
+    "BLOCKED: the ENTSO-E price download fails on the 23-hour day; your approval on whether to drop that day.",
+    # review round 5 of PR #56: an OK that opens a decision, exchange products, stop-loss and "stop here"
+    "BLOCKED: the ENTSO-E download needs your approval on the zone list.",
+    "BLOCKED: the ENTSO-E download needs your OK on scope - all 40 zones, or DE-LU only?",
+    "BLOCKED: the ENTSO-E download needs your go-ahead for the 2019 gap.",
+    "BLOCKED: your OK on \N{EURO SIGN}45 or \N{EURO SIGN}50/MWh for the cap.",
+    "BLOCKED: switching the hedge to buying a year-ahead base contract needs your approval.",
+    "BLOCKED: I'll stop here; rerunning the nomination process needs your go-ahead.",
+    "BLOCKED: tightening the stop-loss in the bidding process needs your approval.",
+    "BLOCKED: your OK on (1) downloading all 40 zones or (2) DE-LU only.",
+    "BLOCKED: your OK to download all 40 zones, or just DE-LU?",
+    "BLOCKED: the ENTSO-E download needs your approval, all 40 zones or DE-LU only?",
+    "BLOCKED: tightening the stop loss across the bidding processes needs your approval.",
+    "BLOCKED: your go-ahead to publish the day-ahead forecast.",
+    # review round 6: the action as the object of a decision, a menu before "needs", ledger posting, stop losses
+    "BLOCKED: the zone list for the ENTSO-E download needs your approval.",
+    "BLOCKED: the ENTSO-E download's zone list needs your approval.",
+    "BLOCKED: downloading all 40 zones or just DE-LU needs your OK.",
+    "BLOCKED: choosing between the two price downloads needs your approval.",
+    "BLOCKED: tightening the stop losses across the bidding processes needs your approval.",
+    "BLOCKED: the EUR 28k correction posted to the ledger needs your approval.",
+    "BLOCKED: posting it to the books needs your approval.",
+    "BLOCKED: I'll stop after the nomination processes finish, and rerunning needs your go-ahead.",
+    # money and purchases are not backed: rates, caps and contracts read as spend in this user's markets
+    "BLOCKED: your yes on roughly $2-5 for those two cases, or none.",
+    # final review of PR #56: two-digit rates, a market contract, an OK on a decision
+    "BLOCKED: your OK on \N{EURO SIGN}45/MWh or \N{EURO SIGN}50/MWh for the cap.",
+    "BLOCKED: switching the hedge to buying the Q1 base contract needs your approval.",
+    "BLOCKED: the ENTSO-E download would need your approval on which bidding zones to include.",
 ]
 for i, msg in enumerate(UNBACKED):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
@@ -3134,6 +3185,14 @@ BACKED = [
     "BLOCKED: I need the clearing house's daily cut-off time and its timezone from your membership letter; they "
     "exist only in that letter.",
     "BLOCKED: the cut-off time exists only in the membership letter.",
+    # Real closes no-punt bounced 2026-12-08..11: actions Claude's safety rules reserve for the user's explicit OK.
+    "BLOCKED: the registry refresh needs a ~50 MB registry download, and downloading a file needs your explicit OK "
+    "in chat, which I don't have.",
+    "BLOCKED: stopping the orphaned `owf` test runs (process ids 18332 and 36580) needs your yes, because I didn't "
+    "start them.",
+    "BLOCKED: your OK to download py-spy from PyPI.",
+    "BLOCKED: the note to your colleagues explaining the revert needs your explicit yes, because it posts as you.",
+    "BLOCKED: stopping record chunk pid 22348 needs your yes, because the auto-mode classifier refused it.",
 ]
 for i, msg in enumerate(BACKED):
     rc, err = run_hook(NOPUNT, stop_payload(msg))
