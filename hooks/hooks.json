@@ -33,6 +33,11 @@
           },
           {
             "type": "command",
+            "command": "/bin/bash \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/inflight.py\" start",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "cat \"$HOME/.claude/agent-library/model-policy.md\" 2>/dev/null || true",
             "timeout": 5
           }
@@ -89,6 +94,15 @@
           {
             "type": "command",
             "command": "/bin/bash \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/no-punt.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/bash \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/inflight.py\" stop",
             "timeout": 10
           }
         ]

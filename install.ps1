@@ -24,7 +24,7 @@ $DriftCount = 0
 $IncompleteCount = 0
 
 # What v2 manages under ~/.claude/agent-library.
-$LibFiles = @('scripts/pycheck.py', 'scripts/check-evidence.py', 'scripts/no-ask.py', 'scripts/no-punt.py', 'scripts/friction.py', 'scripts/ledger.py', 'scripts/trail.py', 'scripts/check-spawn.py', 'scripts/permit.py', 'scripts/witness.py', 'scripts/guard-shared-checkouts.py', 'scripts/prune-worktrees.py', 'scripts/pr-state.py', 'scripts/test-scope.py', 'global-CLAUDE.md', 'capabilities.md')
+$LibFiles = @('scripts/pycheck.py', 'scripts/check-evidence.py', 'scripts/no-ask.py', 'scripts/no-punt.py', 'scripts/friction.py', 'scripts/ledger.py', 'scripts/trail.py', 'scripts/check-spawn.py', 'scripts/permit.py', 'scripts/witness.py', 'scripts/guard-shared-checkouts.py', 'scripts/prune-worktrees.py', 'scripts/inflight.py', 'scripts/pr-state.py', 'scripts/test-scope.py', 'global-CLAUDE.md', 'capabilities.md')
 # What v1 installed and v2 no longer ships. Retired by renaming, never deleted.
 # Agent files are retired ONLY when their content is provably v1 (every v1 role
 # referenced the handoff schema); a user's own reviewer.md is left alone.
@@ -198,7 +198,7 @@ function Test-Settings {
     }
     $hooks = $null
     if ($data.PSObject.Properties['hooks']) { $hooks = $data.hooks }
-    $wanted = @(@('PostToolUse', 'pycheck.py'), @('SubagentStop', 'check-evidence.py'), @('PreToolUse', 'no-ask.py'), @('Stop', 'no-punt.py'), @('SubagentStop', 'ledger.py'), @('SessionStart', 'ledger.py'), @('Stop', 'ledger.py'), @('PreToolUse', 'check-spawn.py'), @('PostToolUse', 'ledger.py'), @('PermissionRequest', 'permit.py'), @('SubagentStart', 'ledger.py'), @('Stop', 'check-evidence.py'), @('PostToolUse', 'witness.py'), @('PostToolUseFailure', 'witness.py'), @('PreToolUse', 'guard-shared-checkouts.py'), @('SessionStart', 'prune-worktrees.py'))
+    $wanted = @(@('PostToolUse', 'pycheck.py'), @('SubagentStop', 'check-evidence.py'), @('PreToolUse', 'no-ask.py'), @('Stop', 'no-punt.py'), @('SubagentStop', 'ledger.py'), @('SessionStart', 'ledger.py'), @('Stop', 'ledger.py'), @('PreToolUse', 'check-spawn.py'), @('PostToolUse', 'ledger.py'), @('PermissionRequest', 'permit.py'), @('SubagentStart', 'ledger.py'), @('Stop', 'check-evidence.py'), @('PostToolUse', 'witness.py'), @('PostToolUseFailure', 'witness.py'), @('PreToolUse', 'guard-shared-checkouts.py'), @('SessionStart', 'prune-worktrees.py'), @('Stop', 'inflight.py'), @('SessionStart', 'inflight.py'))
     foreach ($pair in $wanted) {
         $eventName = $pair[0]
         $scriptName = $pair[1]
@@ -214,6 +214,9 @@ function Test-Settings {
                 $script:DriftCount++
             } elseif ($scriptName -eq 'prune-worktrees.py' -and $f.Command -notlike '*--hook*') {
                 Write-Host "DRIFT: $eventName runs $scriptName without --hook - the starting session's own worktree is not protected [$Settings]"
+                $script:DriftCount++
+            } elseif ($scriptName -eq 'inflight.py' -and $f.Command.TrimEnd().TrimEnd([char[]]@([char]34, [char]39)) -notlike $(if ($eventName -eq 'Stop') { '*stop' } else { '*start' })) {
+                Write-Host "DRIFT: $eventName runs $scriptName without its mode ($(if ($eventName -eq 'Stop') { 'stop' } else { 'start' })) [$Settings]"
                 $script:DriftCount++
             } else {
                 Write-Host "OK: $eventName runs $scriptName (matcher '$($f.Matcher)') [$Settings]"
