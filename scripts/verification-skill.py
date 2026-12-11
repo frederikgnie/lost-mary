@@ -939,7 +939,15 @@ def load_manifest(skill_dir: Path) -> dict[str, Any] | None:
     except (OSError, json.JSONDecodeError) as exc:
         print(f"cannot read {skill_dir / MANIFEST}: {exc}", file=sys.stderr)
         return None
-    return data if isinstance(data, dict) and isinstance(data.get("entries"), list) else None
+    if not (isinstance(data, dict) and isinstance(data.get("entries"), list)):
+        return None
+    if not all(isinstance(e, dict) and isinstance(e.get("id"), str) for e in data["entries"]):
+        print(
+            f"{skill_dir / MANIFEST}: an entry has no id - rebuild it with `verify.py scaffold --force`",
+            file=sys.stderr,
+        )
+        return None
+    return data
 
 
 def venv_python(root: Path) -> Path | None:
@@ -1157,6 +1165,24 @@ def _renames(old_entries: dict[str, dict[str, Any]], entries: list[Entry]) -> di
     return {new: old for new, old in renamed.items() if claimed.count(old) == 1}
 
 
+def _ambiguous(old_entries: dict[str, dict[str, Any]], entries: list[Entry]) -> dict[str, list[str]]:
+    """old id -> the new ids that all match it, for the vanished ids _renames leaves alone as ambiguous."""
+    current = {e.id for e in entries}
+    out: dict[str, list[str]] = {}
+    for oid, old in old_entries.items():
+        if oid in current:
+            continue
+        news = [
+            e.id
+            for e in entries
+            if e.id not in old_entries
+            and (old.get("source"), old.get("kind"), old.get("name")) == (e.source, e.kind, e.name)
+        ]
+        if len(news) > 1:
+            out[oid] = news
+    return out
+
+
 def refresh(root: Path, skill_dir: Path) -> int:
     manifest = load_manifest(skill_dir)
     if manifest is None:
@@ -1220,7 +1246,13 @@ def refresh(root: Path, skill_dir: Path) -> int:
     for was, now in moves:
         was.unlink()
         print(f"renamed {was.name} -> {now.name} (an id clash qualified it; its prose moved with it)")
-    for gone in sorted(recorded - {e.id for e in entries} - {was.stem for was, _ in moves}):
+    ambiguous = _ambiguous(old_entries, entries)
+    for oid, news in sorted(ambiguous.items()):
+        print(
+            f"split   {oid}.md - its entry is now {' and '.join(news)}: "
+            "carry its prose into them by hand, then remove it"
+        )
+    for gone in sorted(recorded - {e.id for e in entries} - {was.stem for was, _ in moves} - set(ambiguous)):
         print(f"gone    {gone}.md - the entry point is no longer in the code: remove the file (git rm)")
     write_text(skill_dir / MANIFEST, json.dumps(manifest_for(root, name, entries), indent=2) + "\n")
     print(f"manifest rewritten: {len(entries)} entry points; run `verify.py doctor` next")

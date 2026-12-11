@@ -634,7 +634,7 @@ code, out = run(vs.scaffold, root, "fk", True)
 text = feat.read_text(encoding="utf-8")
 check(
     "scaffold --force with intact markers: prose kept, detected block refreshed, drift TODO for the new route",
-    "DRIVEN-BY-HAND" in text and "/ready" in text and "TODO" in text,
+    "DRIVEN-BY-HAND" in text and any("/ready" in ln and "new since the last map" in ln for ln in text.splitlines()),
     text[:600],
 )
 (skill / vs.MANIFEST).write_text('{"entries": [{"no-id": 1}]}', encoding="utf-8")
@@ -647,6 +647,16 @@ twins = [
 ]
 old_map = {"service-main": {"source": "svc/main.py", "kind": "service", "name": "app"}}
 check("refresh: an old id two new entries both match is left alone", vs._renames(old_map, twins) == {}, "")
+check(
+    "refresh: ... and is reported as split between them, not as gone",
+    vs._ambiguous(old_map, twins) == {"service-main": ["service-main-svc", "service-main-svc-2"]},
+    str(vs._ambiguous(old_map, twins)),
+)
+(skill / vs.MANIFEST).write_text('{"entries": [{"no-id": 1}]}', encoding="utf-8")
+code, out = run(vs.doctor, root, skill, False)
+check("doctor over a manifest entry without an id: a clean refusal, no KeyError", code == 2, out)
+code, out = run(vs.refresh, root, skill)
+check("refresh over a manifest entry without an id: a clean refusal, no KeyError", code == 2, out)
 
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{len(failures)} failure(s)" if failures else "\nall passed")
