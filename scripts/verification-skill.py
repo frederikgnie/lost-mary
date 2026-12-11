@@ -446,10 +446,6 @@ def scan(root: Path) -> list[Entry]:
     used_files: set[str] = set()
 
     def add(entry: Entry) -> None:
-        base, n = entry.id, 2
-        while any(other.id == entry.id for other in entries):
-            entry.id = f"{base}-{n}"
-            n += 1
         entries.append(entry)
 
     pyproject = root / "pyproject.toml"
@@ -631,7 +627,36 @@ def scan(root: Path) -> list[Entry]:
                         framework="node",
                     )
                 )
+    _unique_ids(entries)
     return entries
+
+
+def _unique_ids(entries: list[Entry]) -> None:
+    """Make clashing ids unique from each entry's own path, never from scan order: a counter would renumber
+    `service-main-2` when a new `main.py` sorts earlier, and refresh would then write one service's map into
+    the feature file whose prose describes another. Every member of a clash is qualified - by its directory,
+    then by its name - so an id is a function of the entry alone; only a residue that still clashes after
+    both falls back to a counter, in (source, name) order."""
+    groups: dict[str, list[Entry]] = {}
+    for entry in entries:
+        groups.setdefault(entry.id, []).append(entry)
+    for base, group in groups.items():
+        if len(group) < 2:
+            continue
+        for entry in group:
+            parent = Path(entry.source).parent.as_posix()
+            entry.id = f"{base}-{_slug(parent)}" if parent not in {"", "."} else base
+        ids = [e.id for e in group]
+        for entry in group:
+            if ids.count(entry.id) > 1:
+                entry.id = f"{entry.id}-{_slug(entry.name)}"
+    seen: set[str] = set()
+    for entry in sorted(entries, key=lambda e: (e.source, e.name)):
+        base, n = entry.id, 2
+        while entry.id in seen:
+            entry.id = f"{base}-{n}"
+            n += 1
+        seen.add(entry.id)
 
 
 # --- the skill files ------------------------------------------------------------------------
@@ -861,10 +886,19 @@ def scaffold(root: Path, name: str, force: bool, dest: Path | None = None) -> in
     entries = scan(root)
     write_text(skill_dir / "SKILL.md", skill_md(name, entries))
     write_text(skill_dir / FEATURES / "README.md", readme(entries))
+    kept: list[str] = []
     for entry in entries:
-        write_text(skill_dir / FEATURES / f"{entry.id}.md", feature_file(entry))
+        feature = skill_dir / FEATURES / f"{entry.id}.md"
+        if feature.is_file():  # --force rebuilds the map, never a feature file someone filled in
+            kept.append(feature.name)
+            continue
+        write_text(feature, feature_file(entry))
     write_text(skill_dir / MANIFEST, json.dumps(manifest_for(root, name, entries), indent=2) + "\n")
-    shutil.copyfile(Path(__file__).resolve(), skill_dir / "verify.py")
+    target = skill_dir / "verify.py"
+    if not (target.is_file() and target.resolve() == Path(__file__).resolve()):  # run as the project's own copy
+        shutil.copyfile(Path(__file__).resolve(), target)
+    if kept:
+        print(f"kept {len(kept)} existing feature file(s): {', '.join(kept)} - `verify.py doctor` checks them")
     print(f"wrote {skill_dir.as_posix()}/ - {len(entries)} entry points:")
     for entry in entries:
         print(f"  {entry.id:<28} {entry.kind:<10} {entry.launch}")
@@ -913,6 +947,37 @@ def port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool:
         return False
 
 
+# Where a dotted module would load from, found without importing anything. importlib.util.find_spec("a.b")
+# imports `a` first - that runs the project's own __init__.py, which doctor must never do. Walking the name
+# one level at a time over sys.meta_path asks each finder (editable-install finders included) for the spec
+# alone. Run with -B, so not even a __pycache__ lands in the project.
+PROBE = """import sys
+path = None
+spec = None
+parts = sys.argv[1].split(".")
+for i in range(len(parts)):
+    name = ".".join(parts[: i + 1])
+    spec = None
+    for finder in sys.meta_path:
+        find = getattr(finder, "find_spec", None)
+        if find is None:
+            continue
+        try:
+            spec = find(name, path)
+        except Exception:
+            spec = None
+        if spec is not None:
+            break
+    if spec is None:
+        break
+    path = spec.submodule_search_locations
+    if path is None and i < len(parts) - 1:
+        spec = None
+        break
+print(spec.origin if spec else "")
+"""
+
+
 def install_check(root: Path, python: Path, entry: dict[str, Any]) -> tuple[str, str] | None:
     """(level, line) for an importable entry module: stale or missing installs fail."""
     module = entry.get("module")
@@ -925,12 +990,12 @@ def install_check(root: Path, python: Path, entry: dict[str, Any]) -> tuple[str,
     # probe runs from an empty cwd: with cwd=root a flat-layout package would be found in the tree while the
     # script runs a stale installed copy. Everything else (`python -m`, uvicorn, streamlit) launches from the
     # root, which an uninstalled `uv init` app relies on, so its probe runs there.
-    probe = "import importlib.util,sys\ns=importlib.util.find_spec(sys.argv[1])\nprint(s.origin if s else '')"
+    probe = PROBE
     console_script = str(entry.get("detected_by", "")).startswith("pyproject")
     try:
         with tempfile.TemporaryDirectory() as empty:  # an empty cwd: nothing there can shadow the module
             out = subprocess.run(
-                [str(python), "-c", probe, module],
+                [str(python), "-B", "-c", probe, module],
                 capture_output=True,
                 text=True,
                 timeout=60,

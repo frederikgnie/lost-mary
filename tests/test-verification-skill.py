@@ -16,6 +16,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
@@ -310,6 +311,15 @@ try:
     check("install: running from the source tree is OK", bool(result) and result[0] == "OK", str(result))
     result = vs.install_check(root, Path(sys.executable), {**entry, "module": "pf.missing"})
     check("install: a module the venv cannot import fails", bool(result) and result[0] == "FAIL", str(result))
+    sentinel = TMP / "pf-init-ran"
+    write(root, "src/pf/__init__.py", f"open({str(sentinel)!r}, 'w').close()\n")
+    result = vs.install_check(root, Path(sys.executable), entry)
+    check(
+        "install: the probe never runs the package's __init__.py or writes __pycache__",
+        bool(result) and result[0] == "OK" and not sentinel.exists() and not any(root.rglob("__pycache__")),
+        f"{result} sentinel={sentinel.exists()} pycache={[str(c) for c in root.rglob('__pycache__')]}",
+    )
+    write(root, "src/pf/__init__.py", "")
 finally:
     if old is None:
         os.environ.pop("PYTHONPATH", None)
@@ -531,6 +541,38 @@ try:
 except SystemExit:
     refused = True
 check("scan refuses the home directory as a project root (it would write a global skill)", refused)
+
+# --- review round 3: clash ids from paths, scaffold --force from the project's own copy -------------------
+
+SVC = "from fastapi import FastAPI\napp = FastAPI()\n\n@app.get('/health')\ndef health():\n    pass\n"
+root = TMP / "clash"
+write(root, "services/ops/main.py", SVC)
+write(root, "services/pay/main.py", SVC)
+before = sorted(e.id for e in vs.scan(root))
+write(root, "services/abc/main.py", SVC)  # sorts before both
+after = sorted(e.id for e in vs.scan(root))
+check(
+    "ids: a clash is qualified by path, so a new file that sorts earlier renames nothing",
+    set(before) <= set(after) and len(set(after)) == 3 and not any(i[-2:] in {"-2", "-3"} for i in after),
+    f"{before} -> {after}",
+)
+
+root = make_project("selfcopy")
+code, out = run(vs.scaffold, root, "selfcopy", False)
+skill = root / ".claude/skills/verify-selfcopy"
+feature = sorted((skill / vs.FEATURES).glob("cli-*.md"))[0]
+feature.write_text("hand-filled\n", encoding="utf-8")
+proc = subprocess.run(
+    [sys.executable, str(skill / "verify.py"), "scaffold", str(root), "--name", "selfcopy", "--force"],
+    capture_output=True,
+    text=True,
+    check=False,
+)
+check(
+    "scaffold --force run as the project's own verify.py: no SameFileError, feature files kept",
+    proc.returncode == 0 and feature.read_text(encoding="utf-8") == "hand-filled\n" and "kept" in proc.stdout,
+    proc.stdout + proc.stderr,
+)
 
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{len(failures)} failure(s)" if failures else "\nall passed")

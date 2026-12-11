@@ -7625,11 +7625,15 @@ rc, err = tc_verdict(GV_DRIVEN, TC_REPORT + f"\nVERDICT: live-verified\nBY: `{GV
 expect("live-verified by a passing run of the CLI entry point -> allow", rc, ALLOW, err)
 rc, err = tc_verdict(PASSING, TC_REPORT + f"\nVERDICT: live-verified\nBY: `{GV_DRIVE}`")
 expect("live-verified whose drive never ran -> block", rc, BLOCK, err)
+# The report says the lint run failed, so rule A (a failure the message hides) is satisfied and the bounce
+# can only come from the verdict rule: a pass level whose BY command last failed.
 rc, err = tc_verdict(
     [*PASSING, *bash("ruff check src", "Found 2 errors.", ok=False)],
-    TC_REPORT + "\nVERDICT: static-only\nBY: `ruff check src`",
+    TC_REPORT.replace("RAN: ", "RAN: `ruff check src` -> 2 errors; ", 1)
+    + "\nVERDICT: static-only\nBY: `ruff check src`",
 )
 expect("static-only whose lint run failed -> block", rc, BLOCK, err)
+expect_true("... by the verdict rule, naming the BY command's failed run", "its last run failed" in err, err)
 # Built, replayed over 146 real VERDICT reports, and left out (check-evidence.py docstring): a test run claimed
 # as live-verified is not judged (no real report shows the claim), nor a pass beside a failed predicate run.
 rc, err = tc_verdict(PASSING, TC_REPORT + "\nVERDICT: live-verified\nBY: `pytest tests -q`")
