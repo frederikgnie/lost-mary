@@ -124,6 +124,9 @@ A at origin/main deb8584, B and C at d7ed933, Landed at the PR head.
 | lost-mary: "Hooks already run ruff/ty ... cannot tell you whether ..." | R | delete | the next sentence ("A report is a claim; the re-run is the evidence") carries the point |
 | lost-mary: the stamp is held until a review finished; the merge runs in its own call | R | delete | `guard-shared-checkouts.py` stamp and merge messages; rows "Merge in its own call" (hook only) |
 | lost-mary: the guard lets the switch home through | R | delete | the guard admits it |
+| lost-mary (from PR #55, pruned at the rebase): "the guard holds the merge until that section is there" | R | delete | `pr-state.py` gate_hold() (the merge hold) and the stamp's output note say it |
+| lost-mary (from PR #55): a patch stamp survives a rebase; label `loosens-gate` and add the evidence section | J | keep | the reviewer's steps; the hook holds only the result |
+| lost-mary (from PR #53): "Taking over another session's work" - read its trail first | J | keep | a reading step no hook can take |
 | lost-mary: everything else (frame, decide, modes, contract block, gate, tiers, review, close) | J | keep | the procedure itself |
 | pr: never a merged base "(the guard holds `gh pr create --base` on one)" | R | delete | guard message |
 | pr: never `gh auth switch` | J + P | keep | P: a PreToolUse refusal, already proposed by `scripts/friction.py:1189` |
